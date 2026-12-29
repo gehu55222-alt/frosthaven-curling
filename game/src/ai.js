@@ -230,6 +230,10 @@ export function chooseAIShot(stones, aiTeam, difficulty = 'provincial') {
       Math.min(STONE.maxSpeed, called.speed + wobble(error.speed)),
     ),
     spin: called.spin,
-    sweep: called.type === 'DRAW' && difficulty === 'championship',
+    // playOut() simulates every proposal unswept, so execution must match
+    // the simulation that graded the shot: no sweeping, at any difficulty.
+    // (Sweeping a championship draw here would carry it past the resting
+    // place the skip actually chose.)
+    sweep: false,
   };
 }

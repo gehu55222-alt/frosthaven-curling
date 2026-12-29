@@ -64,6 +64,8 @@ export class CurlingGame {
   // Fresh sheet for a new end: stones cleared, counts restored, and the
   // side without the hammer delivers first.
   openEnd() {
+    // No leftover substep credit may leak across ends.
+    this.accum = 0;
     this.stones = [];
     this.trails = [];
     this.particles = [];
@@ -196,6 +198,8 @@ export class CurlingGame {
     if (this.trails.length > 4) this.trails.shift();
 
     this.isSweeping = this.currentTeam === RIVAL ? aiSweep : false;
+    // One TAKEOUT! banner per delivery, however many stones it rattles.
+    this.takeoutCalledThisShot = false;
     this.phase = 'sliding';
     this.sound.playRelease();
     this.emitUI();
@@ -325,14 +329,22 @@ export class CurlingGame {
       stone.y > SHEET.teeY - 40;
     if (sweeping) this.sweepPhase += PHYSICS.dt;
 
-    let anyMoving = false;
     for (const s of this.stones) {
       if (s.removed) continue;
-      if (stepStoneMotion(s, PHYSICS.dt, sweeping && s === stone)) anyMoving = true;
+      stepStoneMotion(s, PHYSICS.dt, sweeping && s === stone);
       if (isStoneOutOfPlay(s)) s.removed = true;
     }
 
     resolveStoneCollisions(this.stones, (cx, cy, impact) => this.onStoneImpact(cx, cy, impact));
+
+    // Judge motion only after collisions have had their say: a dying stone
+    // that knocks a resting stone loose this slice must not let the turn
+    // end while the struck stone is still travelling.
+    let anyMoving = false;
+    for (const s of this.stones) {
+      if (s.removed) continue;
+      if (Math.hypot(s.vx, s.vy) > STONE.stopSpeed) anyMoving = true;
+    }
     this.recordTrail(sweeping);
     return anyMoving;
   }
@@ -342,7 +354,10 @@ export class CurlingGame {
     this.shake = Math.min(7, this.shake + impact / 58);
     this.spawnParticles(cx, cy, 10, '#ffffff', 45, 160);
     this.spawnParticles(cx, cy, 5, '#ffd166', 35, 120);
-    if (impact > 180) this.addCallout('TAKEOUT!', cx, cy - 22, '#ffefc2');
+    if (impact > 180 && !this.takeoutCalledThisShot) {
+      this.takeoutCalledThisShot = true;
+      this.addCallout('TAKEOUT!', cx, cy - 22, '#ffefc2');
+    }
   }
 
   recordTrail(sweeping) {

@@ -399,9 +399,12 @@ export class CurlingRenderer {
       [7, 7],
     );
 
-    // Ghost of the stone where the forecast says it will rest.
-    disc(ctx, forecast.endX, forecast.endY, STONE.radius, 'rgba(184, 50, 47, 0.16)');
-    ringStroke(ctx, forecast.endX, forecast.endY, STONE.radius, 'rgba(184, 50, 47, 0.72)', 2);
+    // Ghost of the stone where the forecast says it will rest, coloured to
+    // match its line: red for a clockwise handle, blue for counter.
+    const ghostFill = aim.spin > 0 ? 'rgba(184, 50, 47, 0.16)' : 'rgba(31, 78, 121, 0.16)';
+    const ghostRing = aim.spin > 0 ? 'rgba(184, 50, 47, 0.72)' : 'rgba(31, 78, 121, 0.72)';
+    disc(ctx, forecast.endX, forecast.endY, STONE.radius, ghostFill);
+    ringStroke(ctx, forecast.endX, forecast.endY, STONE.radius, ghostRing, 2);
     ctx.restore();
   }
 
@@ -506,16 +509,27 @@ export class CurlingRenderer {
 
   paintCallouts(callouts) {
     const ctx = this.ctx;
+    // Stack simultaneous banners vertically so e.g. HURRY HARD! and
+    // TAKEOUT! never print on top of each other: each later callout that
+    // would land within a line-height of an earlier one steps up a row.
+    const placed = [];
     for (const c of callouts) {
+      let drawY = c.y;
+      for (const other of placed) {
+        if (Math.abs(other.x - c.x) < 190 && Math.abs(other.y - drawY) < 30) {
+          drawY = other.y - 30;
+        }
+      }
+      placed.push({ x: c.x, y: drawY });
       ctx.save();
       ctx.globalAlpha = Math.min(1, c.life / 0.4);
       ctx.font = '800 22px system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.lineWidth = 5;
       ctx.strokeStyle = 'rgba(18, 13, 11, 0.85)';
-      ctx.strokeText(c.text, c.x, c.y);
+      ctx.strokeText(c.text, c.x, drawY);
       ctx.fillStyle = c.color || '#ffe29a';
-      ctx.fillText(c.text, c.x, c.y);
+      ctx.fillText(c.text, c.x, drawY);
       ctx.restore();
     }
   }

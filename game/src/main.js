@@ -158,9 +158,14 @@ bindInputs(canvas, game, toggleHud);
 els.toggleHudBtn.addEventListener('click', toggleHud);
 
 // UI Button hooks
-els.playBtn.addEventListener('click', () => game.startMatch());
-els.playAgainBtn.addEventListener('click', () => game.startMatch());
-els.restartBtn.addEventListener('click', () => game.startMatch());
+function startFreshMatch() {
+  // A new match re-arms the one-line rookie hint for the opening stone.
+  hasThrownFirstStone = false;
+  game.startMatch();
+}
+els.playBtn.addEventListener('click', startFreshMatch);
+els.playAgainBtn.addEventListener('click', startFreshMatch);
+els.restartBtn.addEventListener('click', startFreshMatch);
 els.throwBtn.addEventListener('click', () => game.playerShoot());
 els.spinLeftBtn.addEventListener('click', () => game.setSpin(-1));
 els.spinRightBtn.addEventListener('click', () => game.setSpin(1));
@@ -197,9 +202,11 @@ window.__FROSTHAVEN_DEMO__ = {
     ];
     game.stonesLeft = { red: 4, yellow: 4 };
     game.end = 2;
-    game.scores = { red: 2, yellow: 1 };
+    // Curling scoring: only one side can score in an end, so the demo
+    // history shows Crimson taking End 1 by two, Amber blanked.
+    game.scores = { red: 2, yellow: 0 };
     game.hammer = 'red';
-    game.endHistory = [{ end: 1, red: 2, yellow: 1 }];
+    game.endHistory = [{ end: 1, red: 2, yellow: 0 }];
     game.currentTeam = 'red';
     game.phase = 'aim';
     game.aim = { angle: -0.11, speed: 390, spin: 1 };
@@ -213,7 +220,10 @@ window.__FROSTHAVEN_DEMO__ = {
         })),
       },
     ];
-    game.updatePredictions();
+    game.refreshForecast();
+    // Drop the "END 1 — YOUR FIRST STONE" banner startMatch() queued, so
+    // the End 2 showcase frame carries no stale callout.
+    game.callouts = [];
     game.emitUI();
   },
   triggerSweepFrame() {
@@ -231,12 +241,13 @@ window.__FROSTHAVEN_DEMO__ = {
   finishDemoMatch() {
     game.startMatch();
     game.end = 4;
-    game.scores = { red: 5, yellow: 3 };
+    // One scoring side per end: 2-0, 0-2, 2-0, 1-0 for a 5-2 final.
+    game.scores = { red: 5, yellow: 2 };
     game.endHistory = [
       { end: 1, red: 2, yellow: 0 },
       { end: 2, red: 0, yellow: 2 },
       { end: 3, red: 2, yellow: 0 },
-      { end: 4, red: 1, yellow: 1 },
+      { end: 4, red: 1, yellow: 0 },
     ];
     game.phase = 'match_over';
     game.emitUI();

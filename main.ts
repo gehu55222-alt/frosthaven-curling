@@ -2,11 +2,12 @@
 // game/ folder, plain static files a desktop browser loads offline (game/index.html and its ES
 // modules, no library and no network request), and the program hands it in. It copies game/ and
 // screenshots/ from beside this file to /output and writes /output/dossier.json, the summary the
-// judge reads, with the vendored make.fun library. A starting point, not a winner: Block Dodger, a
-// plain 2D canvas game where a paddle dodges falling blocks and catches coins, with a title screen,
-// score, lives and levels, game over and restart, flat colours and no sound. Build your own game
-// (any genre, any library you vendor under game/, or none), put your 3 or 4 PNG or JPEG screenshots
-// in screenshots/ (the first by name is the cover) and run it.
+// judge reads, with the vendored make.fun library. The game is Frosthaven Curling — Midnight
+// Classic: a full four-end curling match against an AI skip, with pebbled-ice physics, sweeping,
+// the free guard zone, hammer tracking and an extra-end tiebreak, all drawn on one canvas with
+// synthesized Web Audio and no external assets. The four JPEG screenshots in screenshots/ (the
+// first by name is the cover) show a mid-end house, active sweeping, a takeout and the final
+// scoreboard.
 //
 // Serve it locally with `node serve.ts`, then open http://localhost:8080.
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:

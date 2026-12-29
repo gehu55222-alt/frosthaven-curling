@@ -145,6 +145,16 @@ export function resolveStoneCollisions(stones, onImpact) {
       b.x += nx * push;
       b.y += ny * push;
 
+      // Overlap correction alone must never shove a stone that was resting
+      // in play across a sideline or the back line: clamp both stones back
+      // inside the playing bounds after separating them. (A stone struck
+      // hard enough to leave still leaves under its own velocity next
+      // slice; this only stops the positional fix from doing it for free.)
+      for (const s of [a, b]) {
+        s.x = clamp(s.x, SHEET.x + STONE.radius, SHEET.x + SHEET.w - STONE.radius);
+        s.y = Math.max(s.y, SHEET.backLineY - STONE.radius);
+      }
+
       // Closing speed along the line of centres. Separating pairs keep
       // their velocities; only the overlap correction above applies.
       const closing = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
@@ -224,7 +234,9 @@ export function predictTrajectory(aimAngle, speed, spin, sweep = false, maxSteps
 
   const points = [{ x: ghost.x, y: ghost.y }];
   for (let step = 0; step < maxSteps; step += 1) {
-    const sweepingNow = sweep && ghost.y < SHEET.hogDeliveryY;
+    // Same sweeping window the live stone gets in game.js: after the
+    // delivery hog line, and only until the house approach at teeY - 40.
+    const sweepingNow = sweep && ghost.y < SHEET.hogDeliveryY && ghost.y > SHEET.teeY - 40;
     const travelling = stepStoneMotion(ghost, PHYSICS.dt, sweepingNow);
     if (step % 5 === 4) points.push({ x: ghost.x, y: ghost.y });
     if (!travelling || isStoneOutOfPlay(ghost)) break;

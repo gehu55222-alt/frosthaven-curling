@@ -30,7 +30,3 @@ Open `game/index.html` through any local static server (no network requests, no 
 ```bash
 npx --yes serve game
 ```
-
-## Notes
-- Replace `gehu55222-alt/frosthaven-curling` in the three badge URLs above with your public GitHub repository path after creation.
-- Copy `vendor/makefun-game.ts` verbatim from the official competition kit before running `main.ts`.
