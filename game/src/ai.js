@@ -1,5 +1,14 @@
-// Strategic AI Skip that simulates candidate shots (Draws, Guards, Takeouts)
-// and picks the strongest shot weighted by difficulty tier.
+// The Amber skip: a small search over shot families, judged by simulation.
+//
+// The skip thinks the way a club curler calls a shot. First it names the
+// families worth considering given the house as it stands — draws to the
+// button, takeouts on the opponent's counters, a guard when the front is
+// empty, a freeze when a friendly stone already sits shot. Each family
+// proposes a handful of concrete deliveries (line, weight, handle). Every
+// proposal is then played out on a cloned sheet with the real physics, and
+// the resting position is graded by a positional evaluator. The best grade
+// wins, and difficulty only enters at the very end as execution error: a
+// club skip calls the same shot as a champion, just throws it worse.
 
 import { SHEET, STONE, PHYSICS } from './constants.js';
 import {
@@ -11,7 +20,11 @@ import {
   scoreEnd,
 } from './physics.js';
 
-function cloneStones(stones) {
+// ---------------------------------------------------------------------------
+// Board cloning and forward simulation.
+// ---------------------------------------------------------------------------
+
+function snapshot(stones) {
   return stones.map((s) => ({
     id: s.id,
     team: s.team,
@@ -26,137 +39,197 @@ function cloneStones(stones) {
   }));
 }
 
-function simulateShot(existingStones, team, aimAngle, speed, spin) {
-  const stones = cloneStones(existingStones);
-  const shooter = {
+function playOut(existing, team, angle, speed, spin) {
+  const stones = snapshot(existing);
+  stones.push({
     id: -1,
     team,
     x: SHEET.centerX,
     y: SHEET.hackY,
-    vx: Math.sin(aimAngle) * speed,
-    vy: -Math.cos(aimAngle) * speed,
+    vx: Math.sin(angle) * speed,
+    vy: -Math.cos(angle) * speed,
     spin,
     omega: 0,
     angle: 0,
     removed: false,
-  };
-  stones.push(shooter);
+  });
 
-  const dt = PHYSICS.dt;
-  for (let step = 0; step < 620; step++) {
-    let anyMoving = false;
-    for (const s of stones) {
-      if (s.removed) continue;
-      if (stepStoneMotion(s, dt, false)) anyMoving = true;
-      if (isStoneOutOfPlay(s)) s.removed = true;
+  // 620 substeps at 120 Hz is a little over five seconds of slide, longer
+  // than any legal delivery needs to come to rest.
+  for (let tick = 0; tick < 620; tick += 1) {
+    let moving = false;
+    for (const stone of stones) {
+      if (stone.removed) continue;
+      if (stepStoneMotion(stone, PHYSICS.dt, false)) moving = true;
+      if (isStoneOutOfPlay(stone)) stone.removed = true;
     }
     resolveStoneCollisions(stones, null);
-    if (!anyMoving) break;
+    if (!moving) break;
   }
-
   return stones;
 }
 
-function evaluateBoard(stones, aiTeam) {
-  const oppTeam = aiTeam === 'yellow' ? 'red' : 'yellow';
-  const result = scoreEnd(stones);
-  let score = 0;
+// ---------------------------------------------------------------------------
+// Positional evaluation, in arbitrary "skip points". Scoring stones dominate,
+// then proximity value decays with distance from the button, then shape
+// bonuses for the stones that make the next shot easier: a centre guard in
+// front of a counter, a stone buried on the button, an opponent stone left
+// frozen where it cannot be removed cleanly.
+// ---------------------------------------------------------------------------
 
-  if (result.team === aiTeam) {
-    score += result.points * 120;
-  } else if (result.team === oppTeam) {
-    score -= result.points * 135;
-  }
+function gradePosition(stones, aiTeam) {
+  const foe = aiTeam === 'yellow' ? 'red' : 'yellow';
+  const standing = scoreEnd(stones);
+  let grade = 0;
 
-  for (const s of stones) {
-    if (s.removed) continue;
-    const d = distanceToButton(s);
-    const value = Math.max(0, 165 - d) * 0.65;
-    if (s.team === aiTeam) {
-      score += value;
-      // Reward stones resting cleanly in the button / 4-foot ring
-      if (d <= SHEET.r4) score += 26;
-      // Reward center guard when protecting a scoring stone
-      if (!isStoneInHouse(s) && s.y > SHEET.teeY + 35 && s.y < SHEET.hogHouseY - 12 && Math.abs(s.x - SHEET.centerX) < 58) {
-        score += 18;
-      }
+  if (standing.team === aiTeam) grade += standing.points * 130;
+  if (standing.team === foe) grade -= standing.points * 145;
+
+  for (const stone of stones) {
+    if (stone.removed) continue;
+    const dist = distanceToButton(stone);
+    const proximity = Math.max(0, 175 - dist) * 0.62;
+
+    if (stone.team === aiTeam) {
+      grade += proximity;
+      if (dist <= SHEET.rButton + STONE.radius) grade += 34;
+      else if (dist <= SHEET.r4) grade += 24;
+      const guarding =
+        !isStoneInHouse(stone) &&
+        stone.y > SHEET.teeY + 40 &&
+        stone.y < SHEET.hogHouseY - 10 &&
+        Math.abs(stone.x - SHEET.centerX) < 54;
+      if (guarding) grade += 17;
+      // A stone behind the tee is hard to remove without giving up the
+      // back of the house, so it earns a small shelter premium.
+      if (isStoneInHouse(stone) && stone.y < SHEET.teeY - 18) grade += 9;
     } else {
-      score -= value * 0.95;
+      grade -= proximity * 0.96;
+      if (dist <= SHEET.r4) grade -= 20;
     }
   }
-  return score;
+  return grade;
+}
+
+// ---------------------------------------------------------------------------
+// Shot families. Each generator yields { type, angle, speed, spin } rows.
+// Angles are solved from geometry: aim at a target point, then offset the
+// line against the handle so the curl brings the stone back onto it.
+// ---------------------------------------------------------------------------
+
+function lineTo(targetX, targetY, spin, curlAllowance) {
+  const dx = targetX - SHEET.centerX - spin * curlAllowance;
+  const dy = SHEET.hackY - targetY;
+  return Math.atan2(dx, dy);
+}
+
+function* drawFamily() {
+  const targets = [
+    [SHEET.centerX, SHEET.teeY],
+    [SHEET.centerX - 30, SHEET.teeY + 14],
+    [SHEET.centerX + 30, SHEET.teeY + 14],
+    [SHEET.centerX - 12, SHEET.teeY - 26],
+    [SHEET.centerX + 12, SHEET.teeY - 26],
+  ];
+  for (const [tx, ty] of targets) {
+    for (const spin of [-1, 1]) {
+      const angle = lineTo(tx, ty, spin, 54);
+      yield { type: 'DRAW', angle, speed: 392, spin };
+      yield { type: 'DRAW', angle: angle + spin * 0.014, speed: 379, spin };
+      yield { type: 'DRAW', angle: angle - spin * 0.01, speed: 404, spin };
+    }
+  }
+}
+
+function* takeoutFamily(stones, foe) {
+  const counters = stones
+    .filter((s) => !s.removed && s.team === foe && isStoneInHouse(s))
+    .sort((a, b) => distanceToButton(a) - distanceToButton(b))
+    .slice(0, 3);
+  for (const target of counters) {
+    for (const spin of [-1, 1]) {
+      const angle = lineTo(target.x, target.y, spin, 16);
+      yield { type: 'TAKEOUT', angle, speed: 488, spin };
+      yield { type: 'TAKEOUT', angle: angle - spin * 0.011, speed: 518, spin };
+      // Peel weight: clear the stone and roll out, conceding nothing.
+      yield { type: 'TAKEOUT', angle: angle + spin * 0.008, speed: 536, spin };
+    }
+  }
+}
+
+function* guardFamily(stones) {
+  const live = stones.filter((s) => !s.removed).length;
+  if (live >= 5) return;
+  yield { type: 'GUARD', angle: -0.05, speed: 330, spin: 1 };
+  yield { type: 'GUARD', angle: 0.05, speed: 330, spin: -1 };
+  yield { type: 'GUARD', angle: -0.018, speed: 344, spin: 1 };
+  yield { type: 'GUARD', angle: 0.018, speed: 344, spin: -1 };
+}
+
+function* freezeFamily(stones, aiTeam) {
+  const friendly = stones
+    .filter((s) => !s.removed && s.team === aiTeam && isStoneInHouse(s))
+    .sort((a, b) => distanceToButton(a) - distanceToButton(b));
+  if (friendly.length === 0) return;
+  const anchor = friendly[0];
+  for (const spin of [-1, 1]) {
+    const angle = lineTo(anchor.x, anchor.y + STONE.radius * 2, spin, 40);
+    yield { type: 'FREEZE', angle, speed: 384, spin };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Difficulty is execution error, applied after the search: the same called
+// shot, thrown with a shakier hand at club level.
+// ---------------------------------------------------------------------------
+
+const EXECUTION_ERROR = {
+  club: { angle: 0.033, speed: 27 },
+  provincial: { angle: 0.016, speed: 12 },
+  championship: { angle: 0.007, speed: 5 },
+};
+
+function clampShot(shot) {
+  return {
+    ...shot,
+    angle: Math.max(-0.42, Math.min(0.42, shot.angle)),
+    speed: Math.max(STONE.minSpeed, Math.min(STONE.maxSpeed, shot.speed)),
+  };
 }
 
 export function chooseAIShot(stones, aiTeam, difficulty = 'provincial') {
-  const oppTeam = aiTeam === 'yellow' ? 'red' : 'yellow';
-  const oppInHouse = stones
-    .filter((s) => !s.removed && s.team === oppTeam && isStoneInHouse(s))
-    .sort((a, b) => distanceToButton(a) - distanceToButton(b));
+  const foe = aiTeam === 'yellow' ? 'red' : 'yellow';
 
-  const candidates = [];
-
-  // 1) Draw candidates targeting button and slight offsets around it
-  const drawTargets = [
-    { x: SHEET.centerX, y: SHEET.teeY },
-    { x: SHEET.centerX - 28, y: SHEET.teeY + 12 },
-    { x: SHEET.centerX + 28, y: SHEET.teeY + 12 },
-    { x: SHEET.centerX, y: SHEET.teeY - 22 },
+  const proposals = [
+    ...drawFamily(),
+    ...takeoutFamily(stones, foe),
+    ...guardFamily(stones),
+    ...freezeFamily(stones, aiTeam),
   ];
-  for (const tgt of drawTargets) {
-    for (const spin of [-1, 1]) {
-      const dx = tgt.x - SHEET.centerX - spin * 56;
-      const dy = tgt.y - SHEET.hackY;
-      const angle = Math.atan2(dx, -dy);
-      candidates.push({ type: 'DRAW', angle, speed: 390, spin });
-      candidates.push({ type: 'DRAW', angle: angle + spin * 0.015, speed: 378, spin });
+
+  let called = clampShot(proposals[0]);
+  let calledGrade = -Infinity;
+  for (const raw of proposals) {
+    const shot = clampShot(raw);
+    const resting = playOut(stones, aiTeam, shot.angle, shot.speed, shot.spin);
+    const grade = gradePosition(resting, aiTeam);
+    if (grade > calledGrade) {
+      calledGrade = grade;
+      called = shot;
     }
   }
 
-  // 2) Takeout candidates against opponent's closest stones in house
-  for (const target of oppInHouse.slice(0, 2)) {
-    for (const spin of [-1, 1]) {
-      const dx = target.x - SHEET.centerX - spin * 18;
-      const dy = target.y - SHEET.hackY;
-      const angle = Math.atan2(dx, -dy);
-      candidates.push({ type: 'TAKEOUT', angle, speed: 485, spin });
-      candidates.push({ type: 'TAKEOUT', angle: angle - spin * 0.012, speed: 515, spin });
-    }
-  }
-
-  // 3) Strategic guard candidate when we have few stones
-  if (stones.filter((s) => !s.removed).length < 4) {
-    candidates.push({ type: 'GUARD', angle: -0.045, speed: 332, spin: 1 });
-    candidates.push({ type: 'GUARD', angle: 0.045, speed: 332, spin: -1 });
-  }
-
-  // Score every candidate via deterministic forward simulation
-  let best = candidates[0];
-  let bestScore = -Infinity;
-
-  for (const c of candidates) {
-    const clampedAngle = Math.max(-0.42, Math.min(0.42, c.angle));
-    const clampedSpeed = Math.max(STONE.minSpeed, Math.min(STONE.maxSpeed, c.speed));
-    const simResult = simulateShot(stones, aiTeam, clampedAngle, clampedSpeed, c.spin);
-    const val = evaluateBoard(simResult, aiTeam);
-    if (val > bestScore) {
-      bestScore = val;
-      best = { ...c, angle: clampedAngle, speed: clampedSpeed };
-    }
-  }
-
-  // Apply realistic human-like execution jitter according to difficulty tier
-  const jitterMap = {
-    club: { angle: 0.032, speed: 26 },
-    provincial: { angle: 0.016, speed: 12 },
-    championship: { angle: 0.007, speed: 5 },
-  };
-  const j = jitterMap[difficulty] || jitterMap.provincial;
+  const error = EXECUTION_ERROR[difficulty] || EXECUTION_ERROR.provincial;
+  const wobble = (span) => (Math.random() * 2 - 1) * span;
 
   return {
-    type: best.type,
-    aimAngle: Math.max(-0.42, Math.min(0.42, best.angle + (Math.random() * 2 - 1) * j.angle)),
-    speed: Math.max(STONE.minSpeed, Math.min(STONE.maxSpeed, best.speed + (Math.random() * 2 - 1) * j.speed)),
-    spin: best.spin,
-    sweep: best.type === 'DRAW' && difficulty === 'championship',
+    type: called.type,
+    aimAngle: Math.max(-0.42, Math.min(0.42, called.angle + wobble(error.angle))),
+    speed: Math.max(
+      STONE.minSpeed,
+      Math.min(STONE.maxSpeed, called.speed + wobble(error.speed)),
+    ),
+    spin: called.spin,
+    sweep: called.type === 'DRAW' && difficulty === 'championship',
   };
 }

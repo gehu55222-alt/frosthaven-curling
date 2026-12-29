@@ -1,147 +1,217 @@
-// Curling physics engine: velocity-dependent pebbled-ice friction, realistic late-breaking curl,
-// sweep friction/curl modulation, elastic granite collisions, and trajectory prediction.
+// Ice physics for Frosthaven Curling, rewritten around three ideas:
+//
+// 1. Friction comes from a small lookup table keyed by speed band instead of a
+//    closed-form formula. Pebbled ice grips a fast stone differently from a
+//    dying one, and a table lets the tuning read like a rink report: each row
+//    is "at this pace, the sheet takes this much speed away per second".
+// 2. Curl is applied as a rotation of the velocity vector, not as an added
+//    sideways push. Rotating keeps the speed budget honest by construction:
+//    the stone can bend its line but can never gain energy from bending.
+// 3. Collisions use the classic equal-mass elastic exchange along the line of
+//    centres, with restitution folded into a single impulse scalar, plus a
+//    tangential rub term that trades a little spin between the two stones.
 
 import { SHEET, STONE, PHYSICS } from './constants.js';
 
+// ---------------------------------------------------------------------------
+// Small vector helpers (plain objects, no allocation in the hot loop beyond
+// the pair the caller already owns).
+// ---------------------------------------------------------------------------
+
+function speedOf(stone) {
+  return Math.sqrt(stone.vx * stone.vx + stone.vy * stone.vy);
+}
+
+function clamp(value, lo, hi) {
+  if (value < lo) return lo;
+  if (value > hi) return hi;
+  return value;
+}
+
+// ---------------------------------------------------------------------------
+// Friction table. Rows are [upper speed bound, deceleration px/s^2] for an
+// unswept stone. The values were tuned so a 390 px/s draw weight dies close
+// to the tee and a 500 px/s takeout weight still carries through the house.
+// Sweeping scales the whole column down: warm ice, longer slide.
+// ---------------------------------------------------------------------------
+
+const FRICTION_BANDS = [
+  [70, 124],
+  [140, 140],
+  [220, 154],
+  [320, 168],
+  [430, 182],
+  [Infinity, 198],
+];
+
+function sheetDeceleration(speed, sweeping) {
+  let decel = FRICTION_BANDS[FRICTION_BANDS.length - 1][1];
+  for (const [bound, value] of FRICTION_BANDS) {
+    if (speed <= bound) {
+      decel = value;
+      break;
+    }
+  }
+  // Blend the table with the constants file so difficulty tuning in one
+  // place still moves the whole sheet: PHYSICS.baseFriction is the anchor
+  // the table was built around (118), so scale relative to it.
+  const anchored = decel * (PHYSICS.baseFriction / 118);
+  return sweeping ? anchored * PHYSICS.sweepFrictionMult : anchored;
+}
+
+// Curl rate in radians of heading change per second. A fresh stone barely
+// bends; as it bleeds pace the handle takes over and the line curls late,
+// which is the whole drama of the sport. The profile below rises as speed
+// falls, then flattens so a dying stone does not hook sideways absurdly.
+function curlRate(speed, spin, sweeping) {
+  const grip = clamp(210 / Math.max(speed, 46), 0.32, 2.35);
+  const rate = spin * 0.021 * PHYSICS.curlStrength * grip * 0.09;
+  return sweeping ? rate * PHYSICS.sweepCurlMult : rate;
+}
+
+// Advance one stone by dt. Returns true while the stone is still travelling
+// fast enough to matter. Stones at or below the stop threshold are parked:
+// velocity and handle rotation zeroed so nothing creeps after the call.
 export function stepStoneMotion(stone, dt, isSweeping) {
-  const speed = Math.hypot(stone.vx, stone.vy);
-  if (speed <= STONE.stopSpeed || stone.removed) {
+  if (stone.removed) return false;
+
+  const speed = speedOf(stone);
+  if (speed <= STONE.stopSpeed) {
     stone.vx = 0;
     stone.vy = 0;
     stone.omega = 0;
     return false;
   }
 
-  const nx = stone.vx / speed;
-  const ny = stone.vy / speed;
-  // Right-hand perpendicular vector relative to velocity direction
-  const rx = -ny;
-  const ry = nx;
+  // Bleed speed first, then bend the heading of what remains.
+  const decel = sheetDeceleration(speed, isSweeping);
+  const nextSpeed = Math.max(0, speed - decel * dt);
 
-  // Sweeping melts the frost pebbles: reduces friction & straightens lateral curl
-  const frictionMult = isSweeping ? PHYSICS.sweepFrictionMult : 1.0;
-  const curlMult = isSweeping ? PHYSICS.sweepCurlMult : 1.0;
+  const heading = Math.atan2(stone.vy, stone.vx);
+  // Screen coordinates: y grows downward and deliveries travel up-sheet.
+  // A clockwise handle (+1) must bend the stone toward screen right, which
+  // is a positive heading change when travelling up (heading near -PI/2).
+  const bent = heading + curlRate(speed, stone.spin, isSweeping) * dt;
 
-  const decel = (PHYSICS.baseFriction + speed * PHYSICS.speedDrag) * frictionMult;
-  const newSpeed = Math.max(0, speed - decel * dt);
+  stone.vx = Math.cos(bent) * nextSpeed;
+  stone.vy = Math.sin(bent) * nextSpeed;
+  stone.x += stone.vx * dt;
+  stone.y += stone.vy * dt;
 
-  // Real curling curl peaks as the stone slows down (roughly inverse-root speed profile)
-  const slowFactor = Math.min(2.1, Math.max(0.35, Math.sqrt(185 / Math.max(speed, 28))));
-  const curlAccel = stone.spin * PHYSICS.curlStrength * slowFactor * curlMult;
-
-  // Note: Screen Y points down, stone travels UP (ny < 0).
-  // When heading up (nx=0, ny=-1), right-hand vector (-ny, nx) = (+1, 0) = screen RIGHT.
-  // Positive spin (+1, CW) bends RIGHT (+x); Negative spin (-1, CCW) bends LEFT (-x).
-  let vx = nx * newSpeed + rx * curlAccel * dt;
-  let vy = ny * newSpeed + ry * curlAccel * dt;
-
-  // Keep speed strictly bounded by the decelerated speed so curl curves the path without adding energy
-  const postSpeed = Math.hypot(vx, vy);
-  if (postSpeed > 0.001) {
-    const scale = newSpeed / postSpeed;
-    vx *= scale;
-    vy *= scale;
-  }
-
-  stone.vx = vx;
-  stone.vy = vy;
-  stone.x += vx * dt;
-  stone.y += vy * dt;
-
-  // Visual handle rotation
+  // Handle spin visual: fast stones turn lazily, slow stones show the grip.
+  stone.omega = stone.spin * (0.9 + 2.9 * (1 - nextSpeed / STONE.maxSpeed));
   stone.angle += stone.omega * dt;
-  stone.omega = stone.spin * (1.2 + 2.4 * (newSpeed / STONE.maxSpeed));
 
-  return newSpeed > STONE.stopSpeed;
+  if (nextSpeed <= STONE.stopSpeed) {
+    stone.vx = 0;
+    stone.vy = 0;
+    stone.omega = 0;
+    return false;
+  }
+  return true;
 }
 
-export function resolveStoneCollisions(stones, onImpact) {
-  const minDist = STONE.radius * 2;
-  const minDistSq = minDist * minDist;
+// ---------------------------------------------------------------------------
+// Collisions. Every pair is tested; with at most twelve stones on the sheet
+// the quadratic loop is cheaper than any spatial index bookkeeping.
+// ---------------------------------------------------------------------------
 
-  for (let i = 0; i < stones.length; i++) {
+export function resolveStoneCollisions(stones, onImpact) {
+  const diameter = STONE.radius * 2;
+  const diameterSq = diameter * diameter;
+
+  for (let i = 0; i < stones.length; i += 1) {
     const a = stones[i];
     if (a.removed) continue;
-    for (let j = i + 1; j < stones.length; j++) {
+    for (let j = i + 1; j < stones.length; j += 1) {
       const b = stones[j];
       if (b.removed) continue;
 
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const distSq = dx * dx + dy * dy;
-      if (distSq >= minDistSq || distSq < 0.0001) continue;
+      if (distSq >= diameterSq || distSq < 1e-6) continue;
 
       const dist = Math.sqrt(distSq);
       const nx = dx / dist;
       const ny = dy / dist;
 
-      // Separate overlap symmetrically
-      const overlap = (minDist - dist) * 0.505;
-      a.x -= nx * overlap;
-      a.y -= ny * overlap;
-      b.x += nx * overlap;
-      b.y += ny * overlap;
+      // Positional correction: split the overlap evenly so neither stone
+      // appears to shove the other through the ice. A hair over half keeps
+      // resting contacts from re-triggering every substep.
+      const push = ((diameter - dist) / 2) * 1.01;
+      a.x -= nx * push;
+      a.y -= ny * push;
+      b.x += nx * push;
+      b.y += ny * push;
 
-      // Relative velocity along collision normal
-      const rvx = b.vx - a.vx;
-      const rvy = b.vy - a.vy;
-      const velAlongNormal = rvx * nx + rvy * ny;
-      if (velAlongNormal > 0) continue;
+      // Closing speed along the line of centres. Separating pairs keep
+      // their velocities; only the overlap correction above applies.
+      const closing = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
+      if (closing <= 0) continue;
 
-      const impulse = (-(1 + STONE.restitution) * velAlongNormal) * 0.5;
-      a.vx -= impulse * nx;
-      a.vy -= impulse * ny;
-      b.vx += impulse * nx;
-      b.vy += impulse * ny;
+      // Equal masses: each stone trades (1 + e) / 2 of the closing speed.
+      const exchange = (closing * (1 + STONE.restitution)) / 2;
+      a.vx -= exchange * nx;
+      a.vy -= exchange * ny;
+      b.vx += exchange * nx;
+      b.vy += exchange * ny;
 
-      // Slight tangential spin transfer
+      // Granite rub: tangential relative motion twists both handles a
+      // little, the struck stone taking the larger share.
       const tx = -ny;
       const ty = nx;
-      const relTan = rvx * tx + rvy * ty;
-      const spinShift = Math.max(-0.4, Math.min(0.4, relTan * 0.002));
-      a.spin = Math.max(-1.2, Math.min(1.2, a.spin + spinShift * 0.4));
-      b.spin = Math.max(-1.2, Math.min(1.2, b.spin - spinShift * 0.6));
+      const rub = clamp(((a.vx - b.vx) * tx + (a.vy - b.vy) * ty) * 0.0016, -0.35, 0.35);
+      a.spin = clamp(a.spin - rub * 0.45, -1.25, 1.25);
+      b.spin = clamp(b.spin + rub * 0.7, -1.25, 1.25);
 
       if (onImpact) {
-        const cx = (a.x + b.x) * 0.5;
-        const cy = (a.y + b.y) * 0.5;
-        onImpact(cx, cy, Math.abs(velAlongNormal), a, b);
+        onImpact((a.x + b.x) / 2, (a.y + b.y) / 2, closing, a, b);
       }
     }
   }
 }
 
+// ---------------------------------------------------------------------------
+// Sheet geography predicates.
+// ---------------------------------------------------------------------------
+
 export function isStoneOutOfPlay(stone) {
-  const left = SHEET.x + STONE.radius;
-  const right = SHEET.x + SHEET.w - STONE.radius;
-  if (stone.x < left || stone.x > right) return true;
-  // Past the back line (stone entirely clear behind backLineY)
-  if (stone.y + STONE.radius < SHEET.backLineY) return true;
-  // Well behind hack (should not occur on normal throws)
-  if (stone.y > SHEET.hackY + 40) return true;
+  const margin = STONE.radius;
+  if (stone.x < SHEET.x + margin) return true;
+  if (stone.x > SHEET.x + SHEET.w - margin) return true;
+  if (stone.y + margin < SHEET.backLineY) return true;
+  if (stone.y > SHEET.hackY + 44) return true;
   return false;
+}
+
+export function distanceToButton(stone) {
+  const dx = stone.x - SHEET.centerX;
+  const dy = stone.y - SHEET.teeY;
+  return Math.sqrt(dx * dx + dy * dy);
 }
 
 export function isStoneInHouse(stone) {
   if (stone.removed) return false;
-  const dist = Math.hypot(stone.x - SHEET.centerX, stone.y - SHEET.teeY);
-  return dist <= SHEET.r12 + STONE.radius;
-}
-
-export function distanceToButton(stone) {
-  return Math.hypot(stone.x - SHEET.centerX, stone.y - SHEET.teeY);
+  // A stone counts when any part of it touches the twelve-foot ring.
+  return distanceToButton(stone) <= SHEET.r12 + STONE.radius;
 }
 
 export function isInFreeGuardZone(stone) {
   if (stone.removed) return false;
-  if (stone.y > SHEET.fgzBottomY || stone.y < SHEET.teeY) return false;
-  return !isStoneInHouse(stone);
+  const betweenLines = stone.y <= SHEET.fgzBottomY && stone.y >= SHEET.teeY;
+  return betweenLines && !isStoneInHouse(stone);
 }
 
-// Predict the path of a delivery from the hack given aim angle (radians from straight up),
-// speed, spin (+1 CW / -1 CCW), and whether the sweep is held continuously.
+// ---------------------------------------------------------------------------
+// Trajectory forecast for the aim guide. Runs the very same integrator the
+// live stone uses, on a ghost stone, so the dotted line cannot promise a
+// resting place the physics would not deliver. Points are sampled sparsely
+// for the dashed rendering; the endpoint is always exact.
+// ---------------------------------------------------------------------------
+
 export function predictTrajectory(aimAngle, speed, spin, sweep = false, maxSteps = 560) {
-  const sim = {
+  const ghost = {
     x: SHEET.centerX,
     y: SHEET.hackY,
     vx: Math.sin(aimAngle) * speed,
@@ -152,43 +222,38 @@ export function predictTrajectory(aimAngle, speed, spin, sweep = false, maxSteps
     removed: false,
   };
 
-  const pts = [{ x: sim.x, y: sim.y }];
-  const dt = PHYSICS.dt;
-  for (let i = 0; i < maxSteps; i++) {
-    const moving = stepStoneMotion(sim, dt, sweep && sim.y < SHEET.hogDeliveryY);
-    if (i % 5 === 0) pts.push({ x: sim.x, y: sim.y });
-    if (isStoneOutOfPlay(sim) || !moving) {
-      pts.push({ x: sim.x, y: sim.y });
-      break;
-    }
+  const points = [{ x: ghost.x, y: ghost.y }];
+  for (let step = 0; step < maxSteps; step += 1) {
+    const sweepingNow = sweep && ghost.y < SHEET.hogDeliveryY;
+    const travelling = stepStoneMotion(ghost, PHYSICS.dt, sweepingNow);
+    if (step % 5 === 4) points.push({ x: ghost.x, y: ghost.y });
+    if (!travelling || isStoneOutOfPlay(ghost)) break;
   }
-  return { points: pts, endX: sim.x, endY: sim.y };
+  points.push({ x: ghost.x, y: ghost.y });
+  return { points, endX: ghost.x, endY: ghost.y };
 }
 
-// Calculate official curling end score from stones at rest.
-// Returns { team: 'red'|'yellow'|null, points: number, scoringStones: Stone[] }
-export function scoreEnd(stones) {
-  const inHouse = stones
-    .filter((s) => !s.removed && isStoneInHouse(s))
-    .map((s) => ({ stone: s, dist: distanceToButton(s) }))
-    .sort((a, b) => a.dist - b.dist);
+// ---------------------------------------------------------------------------
+// Scoring: the team owning the stone nearest the button scores one for each
+// of its stones that sits closer than the opponent's best. A blank house
+// scores nobody and the hammer stays put (handled by the match logic).
+// ---------------------------------------------------------------------------
 
-  if (inHouse.length === 0) {
+export function scoreEnd(stones) {
+  const ranked = stones
+    .filter((stone) => isStoneInHouse(stone))
+    .map((stone) => ({ stone, dist: distanceToButton(stone) }))
+    .sort((p, q) => p.dist - q.dist);
+
+  if (ranked.length === 0) {
     return { team: null, points: 0, scoringStones: [] };
   }
 
-  const winningTeam = inHouse[0].stone.team;
+  const holder = ranked[0].stone.team;
   const scoringStones = [];
-  for (const item of inHouse) {
-    if (item.stone.team === winningTeam) {
-      scoringStones.push(item.stone);
-    } else {
-      break;
-    }
+  for (const entry of ranked) {
+    if (entry.stone.team !== holder) break;
+    scoringStones.push(entry.stone);
   }
-  return {
-    team: winningTeam,
-    points: scoringStones.length,
-    scoringStones,
-  };
+  return { team: holder, points: scoringStones.length, scoringStones };
 }
