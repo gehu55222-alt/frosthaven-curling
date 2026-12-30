@@ -1,239 +1,249 @@
-// The Amber skip: a small search over shot families, judged by simulation.
+// The AI skip.
 //
-// The skip thinks the way a club curler calls a shot. First it names the
-// families worth considering given the house as it stands — draws to the
-// button, takeouts on the opponent's counters, a guard when the front is
-// empty, a freeze when a friendly stone already sits shot. Each family
-// proposes a handful of concrete deliveries (line, weight, handle). Every
-// proposal is then played out on a cloned sheet with the real physics, and
-// the resting position is graded by a positional evaluator. The best grade
-// wins, and difficulty only enters at the very end as execution error: a
-// club skip calls the same shot as a champion, just throws it worse.
+// Rather than scripting replies to board states, the skip thinks the
+// way a player does: it lines up a menu of plausible shots — draws to
+// a few spots around the button, a freeze on the opponent's shot
+// stone, takeouts and hit-and-rolls on their best two, a double when
+// two of theirs sit close together, and centre guards early in the
+// end — then actually throws every one of them in a headless copy of
+// the physics and keeps whichever leaves the best board.
+//
+// Difficulty is execution error, not intelligence: club curlers miss
+// their line and weight by more than championship curlers, and only
+// the top tier also considers swept draw variations.
 
-import { SHEET, STONE, PHYSICS } from './constants.js';
+import { PHYSICS, SHEET, STONE } from './constants.js';
 import {
-  stepStoneMotion,
-  resolveStoneCollisions,
-  isStoneOutOfPlay,
   distanceToButton,
   isStoneInHouse,
+  isStoneOutOfPlay,
+  resolveStoneCollisions,
   scoreEnd,
+  stepStoneMotion,
 } from './physics.js';
 
-// ---------------------------------------------------------------------------
-// Board cloning and forward simulation.
-// ---------------------------------------------------------------------------
+const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+const opponentOf = (team) => (team === 'yellow' ? 'red' : 'yellow');
 
-function snapshot(stones) {
-  return stones.map((s) => ({
-    id: s.id,
-    team: s.team,
-    x: s.x,
-    y: s.y,
+// A resting copy of the board the simulation can knock around freely.
+// Velocities start at zero: between shots everything is stationary.
+function snapshotBoard(stones) {
+  return stones.map((stone) => ({
+    id: stone.id,
+    team: stone.team,
+    x: stone.x,
+    y: stone.y,
     vx: 0,
     vy: 0,
-    spin: s.spin,
+    spin: stone.spin,
     omega: 0,
-    angle: s.angle,
-    removed: s.removed,
+    angle: stone.angle,
+    removed: stone.removed,
   }));
 }
 
-function playOut(existing, team, angle, speed, spin) {
-  const stones = snapshot(existing);
-  stones.push({
+/**
+ * Throw one candidate shot on a cloned board and let it settle.
+ * The delivered stone gets id -1 so it can never be confused with a
+ * stone already in play.  Sweeping, when the candidate calls for it,
+ * applies only while the stone is in the sweepable stretch, matching
+ * what a human delivery would get.
+ */
+function simulateDelivery(board, team, aimAngle, speed, spin, sweep = false) {
+  const stones = snapshotBoard(board);
+  const delivered = {
     id: -1,
     team,
     x: SHEET.centerX,
     y: SHEET.hackY,
-    vx: Math.sin(angle) * speed,
-    vy: -Math.cos(angle) * speed,
+    vx: Math.sin(aimAngle) * speed,
+    vy: -Math.cos(aimAngle) * speed,
     spin,
     omega: 0,
     angle: 0,
     removed: false,
-  });
+  };
+  stones.push(delivered);
 
-  // 620 substeps at 120 Hz is a little over five seconds of slide, longer
-  // than any legal delivery needs to come to rest.
-  for (let tick = 0; tick < 620; tick += 1) {
-    let moving = false;
+  for (let step = 0; step < 620; step += 1) {
+    const sweepingNow =
+      sweep && !delivered.removed && delivered.y < SHEET.hogDeliveryY && delivered.y > SHEET.teeY - 40;
+
     for (const stone of stones) {
       if (stone.removed) continue;
-      if (stepStoneMotion(stone, PHYSICS.dt, false)) moving = true;
+      stepStoneMotion(stone, PHYSICS.dt, sweepingNow && stone === delivered);
       if (isStoneOutOfPlay(stone)) stone.removed = true;
     }
     resolveStoneCollisions(stones, null);
-    if (!moving) break;
+
+    const anythingMoving = stones.some(
+      (stone) => !stone.removed && Math.hypot(stone.vx, stone.vy) > STONE.stopSpeed,
+    );
+    if (!anythingMoving) break;
   }
+
   return stones;
 }
 
-// ---------------------------------------------------------------------------
-// Positional evaluation, in arbitrary "skip points". Scoring stones dominate,
-// then proximity value decays with distance from the button, then shape
-// bonuses for the stones that make the next shot easier: a centre guard in
-// front of a counter, a stone buried on the button, an opponent stone left
-// frozen where it cannot be removed cleanly.
-// ---------------------------------------------------------------------------
-
-function gradePosition(stones, aiTeam) {
-  const foe = aiTeam === 'yellow' ? 'red' : 'yellow';
-  const standing = scoreEnd(stones);
+/**
+ * Grade a settled board from the AI team's point of view.
+ *
+ * Counting points dominate the grade, but position matters too:
+ * stones near the button are worth a sliding amount (opponent stones
+ * slightly discounted, so trading evenly still feels like progress),
+ * with bonuses for sitting in the 4-foot, covering the button, or
+ * standing as a centre guard in front of a scoring position.  Clean
+ * doubles and hit-and-rolls get a small style bonus as a tie-break.
+ */
+function gradeBoard(stones, aiTeam, shotType) {
+  const result = scoreEnd(stones);
   let grade = 0;
 
-  if (standing.team === aiTeam) grade += standing.points * 130;
-  if (standing.team === foe) grade -= standing.points * 145;
+  if (result.team === aiTeam) grade += result.points * 125;
+  else if (result.team === opponentOf(aiTeam)) grade -= result.points * 140;
 
   for (const stone of stones) {
     if (stone.removed) continue;
     const dist = distanceToButton(stone);
-    const proximity = Math.max(0, 175 - dist) * 0.62;
+    const proximity = Math.max(0, 170 - dist) * 0.65;
 
-    if (stone.team === aiTeam) {
-      grade += proximity;
-      if (dist <= SHEET.rButton + STONE.radius) grade += 34;
-      else if (dist <= SHEET.r4) grade += 24;
-      const guarding =
-        !isStoneInHouse(stone) &&
-        stone.y > SHEET.teeY + 40 &&
-        stone.y < SHEET.hogHouseY - 10 &&
-        Math.abs(stone.x - SHEET.centerX) < 54;
-      if (guarding) grade += 17;
-      // A stone behind the tee is hard to remove without giving up the
-      // back of the house, so it earns a small shelter premium.
-      if (isStoneInHouse(stone) && stone.y < SHEET.teeY - 18) grade += 9;
-    } else {
+    if (stone.team !== aiTeam) {
       grade -= proximity * 0.96;
-      if (dist <= SHEET.r4) grade -= 20;
+      continue;
     }
+    grade += proximity;
+    if (dist <= SHEET.r4) grade += 28;
+    if (dist <= SHEET.rButton + 4) grade += 16;
+    const guardingCentre =
+      !isStoneInHouse(stone) &&
+      stone.y > SHEET.teeY + 35 &&
+      stone.y < SHEET.hogHouseY - 12 &&
+      Math.abs(stone.x - SHEET.centerX) < 58;
+    if (guardingCentre) grade += 18;
   }
+
+  if (shotType === 'DOUBLE_TAKEOUT' || shotType === 'HIT_AND_ROLL') grade += 4;
   return grade;
 }
 
-// ---------------------------------------------------------------------------
-// Shot families. Each generator yields { type, angle, speed, spin } rows.
-// Angles are solved from geometry: aim at a target point, then offset the
-// line against the handle so the curl brings the stone back onto it.
-// ---------------------------------------------------------------------------
-
-function lineTo(targetX, targetY, spin, curlAllowance) {
+// Aim line from the hack toward a target point, pre-compensated for
+// the sideways drift the chosen spin will add on the way down.
+function aimAt(targetX, targetY, spin, curlAllowance) {
   const dx = targetX - SHEET.centerX - spin * curlAllowance;
-  const dy = SHEET.hackY - targetY;
-  return Math.atan2(dx, dy);
+  const dy = targetY - SHEET.hackY;
+  return Math.atan2(dx, -dy);
 }
 
-function* drawFamily() {
-  const targets = [
-    [SHEET.centerX, SHEET.teeY],
-    [SHEET.centerX - 30, SHEET.teeY + 14],
-    [SHEET.centerX + 30, SHEET.teeY + 14],
-    [SHEET.centerX - 12, SHEET.teeY - 26],
-    [SHEET.centerX + 12, SHEET.teeY - 26],
-  ];
-  for (const [tx, ty] of targets) {
-    for (const spin of [-1, 1]) {
-      const angle = lineTo(tx, ty, spin, 54);
-      yield { type: 'DRAW', angle, speed: 392, spin };
-      yield { type: 'DRAW', angle: angle + spin * 0.014, speed: 379, spin };
-      yield { type: 'DRAW', angle: angle - spin * 0.01, speed: 404, spin };
-    }
-  }
-}
-
-function* takeoutFamily(stones, foe) {
-  const counters = stones
-    .filter((s) => !s.removed && s.team === foe && isStoneInHouse(s))
-    .sort((a, b) => distanceToButton(a) - distanceToButton(b))
-    .slice(0, 3);
-  for (const target of counters) {
-    for (const spin of [-1, 1]) {
-      const angle = lineTo(target.x, target.y, spin, 16);
-      yield { type: 'TAKEOUT', angle, speed: 488, spin };
-      yield { type: 'TAKEOUT', angle: angle - spin * 0.011, speed: 518, spin };
-      // Peel weight: clear the stone and roll out, conceding nothing.
-      yield { type: 'TAKEOUT', angle: angle + spin * 0.008, speed: 536, spin };
-    }
-  }
-}
-
-function* guardFamily(stones) {
-  const live = stones.filter((s) => !s.removed).length;
-  if (live >= 5) return;
-  yield { type: 'GUARD', angle: -0.05, speed: 330, spin: 1 };
-  yield { type: 'GUARD', angle: 0.05, speed: 330, spin: -1 };
-  yield { type: 'GUARD', angle: -0.018, speed: 344, spin: 1 };
-  yield { type: 'GUARD', angle: 0.018, speed: 344, spin: -1 };
-}
-
-function* freezeFamily(stones, aiTeam) {
-  const friendly = stones
-    .filter((s) => !s.removed && s.team === aiTeam && isStoneInHouse(s))
-    .sort((a, b) => distanceToButton(a) - distanceToButton(b));
-  if (friendly.length === 0) return;
-  const anchor = friendly[0];
-  for (const spin of [-1, 1]) {
-    const angle = lineTo(anchor.x, anchor.y + STONE.radius * 2, spin, 40);
-    yield { type: 'FREEZE', angle, speed: 384, spin };
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Difficulty is execution error, applied after the search: the same called
-// shot, thrown with a shakier hand at club level.
-// ---------------------------------------------------------------------------
-
-const EXECUTION_ERROR = {
-  club: { angle: 0.033, speed: 27 },
-  provincial: { angle: 0.016, speed: 12 },
-  championship: { angle: 0.007, speed: 5 },
-};
-
-function clampShot(shot) {
-  return {
-    ...shot,
-    angle: Math.max(-0.42, Math.min(0.42, shot.angle)),
-    speed: Math.max(STONE.minSpeed, Math.min(STONE.maxSpeed, shot.speed)),
-  };
-}
-
+/**
+ * Pick the AI's next shot.
+ *
+ * Returns the shot class plus the delivery parameters the game loop
+ * needs: aimAngle (radians off centre), speed, spin direction, and
+ * whether the sweepers should work the stone.  The chosen line and
+ * weight are then blurred by the difficulty tier's execution error.
+ */
 export function chooseAIShot(stones, aiTeam, difficulty = 'provincial') {
-  const foe = aiTeam === 'yellow' ? 'red' : 'yellow';
+  const oppTeam = opponentOf(aiTeam);
+  const oppInHouse = stones
+    .filter((stone) => !stone.removed && stone.team === oppTeam && isStoneInHouse(stone))
+    .sort((a, b) => distanceToButton(a) - distanceToButton(b));
+  const stonesInPlay = stones.filter((stone) => !stone.removed).length;
 
-  const proposals = [
-    ...drawFamily(),
-    ...takeoutFamily(stones, foe),
-    ...guardFamily(stones),
-    ...freezeFamily(stones, aiTeam),
+  const menu = [];
+  const addShot = (type, angle, speed, spin, sweep = false) => {
+    menu.push({ type, angle, speed, spin, sweep });
+  };
+
+  // Draws: the button itself and three nearby landing spots, each
+  // tried with both turns.  Championship skips also weigh a lighter,
+  // swept version of every draw.
+  const drawSpots = [
+    { x: SHEET.centerX, y: SHEET.teeY },
+    { x: SHEET.centerX - 28, y: SHEET.teeY + 12 },
+    { x: SHEET.centerX + 28, y: SHEET.teeY + 12 },
+    { x: SHEET.centerX, y: SHEET.teeY - 22 },
   ];
-
-  let called = clampShot(proposals[0]);
-  let calledGrade = -Infinity;
-  for (const raw of proposals) {
-    const shot = clampShot(raw);
-    const resting = playOut(stones, aiTeam, shot.angle, shot.speed, shot.spin);
-    const grade = gradePosition(resting, aiTeam);
-    if (grade > calledGrade) {
-      calledGrade = grade;
-      called = shot;
+  for (const spot of drawSpots) {
+    for (const spin of [-1, 1]) {
+      const angle = aimAt(spot.x, spot.y, spin, 57);
+      addShot('DRAW', angle, 370, spin);
+      if (difficulty === 'championship') {
+        addShot('DRAW', angle + spin * 0.014, 344, spin, true);
+      }
     }
   }
 
-  const error = EXECUTION_ERROR[difficulty] || EXECUTION_ERROR.provincial;
-  const wobble = (span) => (Math.random() * 2 - 1) * span;
+  // Freeze: come to rest touching the front of their shot stone.
+  if (oppInHouse.length > 0) {
+    const shotStone = oppInHouse[0];
+    for (const spin of [-1, 1]) {
+      const angle = aimAt(shotStone.x, shotStone.y + STONE.radius * 2.15, spin, 48);
+      addShot('FREEZE', angle, 358, spin);
+    }
+  }
+
+  // Weight shots at their two best stones: a firm takeout, a heavier
+  // one, and an offset hit meant to roll into the 4-foot afterwards.
+  for (const target of oppInHouse.slice(0, 2)) {
+    for (const spin of [-1, 1]) {
+      const angle = aimAt(target.x, target.y, spin, 18);
+      addShot('TAKEOUT', angle, 495, spin);
+      addShot('TAKEOUT', angle - spin * 0.012, 520, spin);
+      const rollOffset = target.x < SHEET.centerX ? -0.022 : 0.022;
+      addShot('HIT_AND_ROLL', angle + rollOffset, 455, spin);
+    }
+  }
+
+  // Double: only worth lining up when their best two are close
+  // enough that one stone can plausibly clear both.
+  if (oppInHouse.length >= 2) {
+    const [near, next] = oppInHouse;
+    if (Math.hypot(near.x - next.x, near.y - next.y) < STONE.radius * 4.5) {
+      const midX = (near.x + next.x) * 0.5;
+      const midY = (near.y + next.y) * 0.5;
+      for (const spin of [-1, 1]) {
+        addShot('DOUBLE_TAKEOUT', aimAt(midX, midY, spin, 14), 530, spin);
+      }
+    }
+  }
+
+  // Early in the end, a centre guard is a real option; late, the
+  // house is usually too busy for it to grade well anyway.
+  if (stonesInPlay < 4) {
+    addShot('GUARD', -0.048, 308, 1);
+    addShot('GUARD', 0.048, 308, -1);
+  }
+
+  // Throw the whole menu in simulation and keep the best outcome.
+  // Lines and weights are clamped to what a delivery can legally be
+  // before simulating, so the winner is always directly playable.
+  let chosen = menu[0];
+  let chosenGrade = -Infinity;
+  for (const candidate of menu) {
+    const angle = clamp(candidate.angle, -0.42, 0.42);
+    const speed = clamp(candidate.speed, STONE.minSpeed, STONE.maxSpeed);
+    const settled = simulateDelivery(stones, aiTeam, angle, speed, candidate.spin, candidate.sweep);
+    const grade = gradeBoard(settled, aiTeam, candidate.type);
+    if (grade > chosenGrade) {
+      chosenGrade = grade;
+      chosen = { ...candidate, angle, speed };
+    }
+  }
+
+  // Execution error by tier; unknown tiers play at provincial level.
+  const errorByTier = {
+    club: { angle: 0.032, speed: 26 },
+    provincial: { angle: 0.015, speed: 12 },
+    championship: { angle: 0.006, speed: 4.5 },
+  };
+  const error = errorByTier[difficulty] || errorByTier.provincial;
+  const blur = (amount) => (Math.random() * 2 - 1) * amount;
 
   return {
-    type: called.type,
-    aimAngle: Math.max(-0.42, Math.min(0.42, called.angle + wobble(error.angle))),
-    speed: Math.max(
-      STONE.minSpeed,
-      Math.min(STONE.maxSpeed, called.speed + wobble(error.speed)),
-    ),
-    spin: called.spin,
-    // playOut() simulates every proposal unswept, so execution must match
-    // the simulation that graded the shot: no sweeping, at any difficulty.
-    // (Sweeping a championship draw here would carry it past the resting
-    // place the skip actually chose.)
-    sweep: false,
+    type: chosen.type,
+    aimAngle: clamp(chosen.angle + blur(error.angle), -0.42, 0.42),
+    speed: clamp(chosen.speed + blur(error.speed), STONE.minSpeed, STONE.maxSpeed),
+    spin: chosen.spin,
+    sweep: Boolean(chosen.sweep),
   };
 }

@@ -8,134 +8,160 @@
   </head>
   <body>
     <div id="app">
-      <!-- Minimal floating HUD controls (always accessible, even when menus are hidden) -->
-      <button id="btn-toggle-hud" class="hud-toggle" title="Toggle side panels (H or M)">HIDE MENU (H)</button>
-      <div id="compact-hud" class="compact-hud hidden">
-        <span id="compact-end">E1/4</span>
-        <span class="sep">·</span>
-        <span class="c-red">R <strong id="compact-red">0</strong></span>
-        <span class="sep">–</span>
-        <span class="c-yel">A <strong id="compact-yel">0</strong></span>
-        <span id="compact-hammer" class="c-hammer">H:A</span>
-      </div>
-      <div id="rookie-hint" class="rookie-hint hidden">Goal: land closest to the center bullseye — drag on ice to aim, press Space to throw, hold Space to sweep.</div>
-
-      <!-- Top-level Nordic club scoreboard bar -->
-      <header id="hud-left" class="panel side-panel">
-        <div class="brand">
-          <div class="brand-kicker">MIDNIGHT BONSPIEL</div>
-          <h1>FROSTHAVEN</h1>
+      <!-- Sleek Olympic TV-Broadcast Top Scoreboard Bar -->
+      <header id="broadcast-bar" class="broadcast-bar">
+        <div class="bb-brand">
+          <span class="bb-kicker" id="venue-kicker">ALPINE MIDNIGHT</span>
+          <strong>FROSTHAVEN</strong>
         </div>
 
-        <div class="status-row">
-          <span id="end-badge" class="badge">END 1 / 4</span>
-          <span id="hammer-badge" class="badge hammer yellow">H: AMBER</span>
+        <div class="bb-team red">
+          <span class="chip-color red"></span>
+          <span class="bb-name">CRIMSON</span>
+          <div id="stones-red" class="stone-pips"></div>
+          <span id="score-red" class="bb-score">0</span>
         </div>
 
-        <div class="score-cards">
-          <div class="score-card red">
-            <div class="team-label">CRIMSON (YOU)</div>
-            <div id="score-red" class="score-num">0</div>
-            <div id="stones-red" class="stone-pips"></div>
+        <div class="bb-center">
+          <div class="bb-meta">
+            <span id="end-badge" class="badge">END 1/4</span>
+            <span id="hammer-badge" class="badge hammer yellow">H: AMBR</span>
           </div>
-          <div class="score-card yellow">
-            <div class="team-label">AMBER (AI)</div>
-            <div id="score-yellow" class="score-num">0</div>
-            <div id="stones-yellow" class="stone-pips"></div>
-          </div>
+          <div id="end-pills" class="end-pills"></div>
         </div>
 
-        <div class="grid-wrap">
-          <div class="section-title">END BY END</div>
-          <table class="end-grid">
-            <tbody id="end-grid-body"></tbody>
-          </table>
+        <div class="bb-team yellow">
+          <span id="score-yellow" class="bb-score">0</span>
+          <div id="stones-yellow" class="stone-pips"></div>
+          <span class="bb-name">AMBER</span>
+          <span class="chip-color yellow"></span>
         </div>
 
-        <div class="standing-box">
-          <span class="section-title">HOUSE</span>
-          <strong id="standing-text">House open</strong>
+        <div class="bb-standing">
+          <span id="standing-text">House open</span>
         </div>
+
+        <button id="btn-toggle-hud" class="hud-toggle" title="Toggle control dock (H or M)">HIDE MENU (H)</button>
       </header>
 
-      <!-- Full-sheet high-DPI canvas -->
+      <!-- Full-arena high-DPI canvas -->
       <main id="canvas-wrap">
-        <div id="turn-indicator" class="turn-banner neutral">FROSTHAVEN CLASSIC</div>
         <canvas id="sheet-canvas" width="1280" height="720" aria-label="Curling sheet"></canvas>
+
+        <!-- Compact subtle floating turn pill -->
+        <div id="turn-indicator" class="turn-pill neutral">FROSTHAVEN CLASSIC</div>
+
+        <!-- Optional 1-line rookie hint (auto-hides after first throw) -->
+        <div id="rookie-hint" class="rookie-hint hidden">Goal: land closest to the bullseye — drag on ice to aim, Space to throw, hold Space to sweep.</div>
 
         <!-- Title Overlay -->
         <div id="title-overlay" class="overlay">
           <div class="overlay-card">
-            <div class="overlay-kicker">NORDIC TIMBER &amp; PEBBLED ICE</div>
+            <div class="overlay-kicker">2.5D OLYMPIC BROADCAST · PEBBLED ICE</div>
             <h2>FROSTHAVEN CURLING</h2>
-            <p>Draw to the button, hide behind guards, and sweep melted lanes to bend your granite stone past the rival skip.</p>
-            <button id="btn-play" class="btn-primary">PLAY 4-END MATCH</button>
+            <p>Lead two flanking sweepers down pebbled ice, read the skip's broom, and master draws, guards, freezes, and double takeouts across 3 venues.</p>
+            <div class="title-modes">
+              <button id="btn-play" class="btn-primary">PLAY 4-END MATCH</button>
+              <button id="btn-drills-start" class="btn-secondary">6 SKILL DRILLS</button>
+            </div>
             <div class="key-hints">
               <span><strong>Mouse / A·D</strong> Aim</span>
-              <span><strong>W·S / Slider</strong> Weight</span>
-              <span><strong>Q·E</strong> Curl</span>
+              <span><strong>W·S</strong> Weight</span>
+              <span><strong>Q·E</strong> Spin</span>
               <span><strong>Space</strong> Throw / Sweep</span>
-              <span><strong>H / M</strong> Hide Menu</span>
+              <span><strong>H / M</strong> Hide Dock</span>
             </div>
           </div>
         </div>
 
-        <!-- Match Over Overlay -->
+        <!-- Drill Result Overlay -->
+        <div id="drill-overlay" class="overlay hidden">
+          <div class="overlay-card compact">
+            <div id="drill-kicker" class="overlay-kicker">SKILL DRILL</div>
+            <h2 id="drill-stars">★★★</h2>
+            <p id="drill-msg">Pinpoint draw!</p>
+            <div class="title-modes">
+              <button id="btn-drill-retry" class="btn-secondary">RETRY</button>
+              <button id="btn-drill-next" class="btn-primary">NEXT DRILL</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Match Over + Club Stat Sheet Overlay -->
         <div id="match-over-overlay" class="overlay hidden">
           <div class="overlay-card">
-            <div class="overlay-kicker">FINAL RESULT</div>
+            <div class="overlay-kicker">CLUB MATCH STAT SHEET · FINAL RESULT</div>
             <h2 id="winner-heading">CRIMSON WINS!</h2>
             <p id="winner-detail">Final Score: Crimson 0 — 0 Amber</p>
-            <button id="btn-play-again" class="btn-primary">PLAY AGAIN</button>
+            <table id="final-end-grid" class="final-grid">
+              <tbody id="end-grid-body"></tbody>
+            </table>
+            <div class="stat-sheet">
+              <div class="stat-box">
+                <span class="stat-label">ACCURACY</span>
+                <strong id="stat-acc">84%</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">AVG DIST</span>
+                <strong id="stat-dist">28px</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">TAKEOUTS</span>
+                <strong id="stat-takeouts">3</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">SWEPT</span>
+                <strong id="stat-swept">142px</strong>
+              </div>
+            </div>
+            <div class="title-modes">
+              <button id="btn-play-again" class="btn-primary">PLAY AGAIN</button>
+              <button id="btn-drills-end" class="btn-secondary">SKILL DRILLS</button>
+            </div>
           </div>
         </div>
       </main>
 
-      <!-- Right-side Shot Control Panel -->
-      <aside id="hud-right" class="panel side-panel">
-        <div class="section-title">SHOT CONTROL</div>
-
-        <div class="control-block">
-          <label for="power-slider">WEIGHT <strong id="power-value">55%</strong></label>
+      <!-- Sleek collapsible bottom control dock -->
+      <footer id="control-dock" class="control-dock">
+        <div class="dock-group weight-group">
+          <label for="power-slider">WT <strong id="power-value">55%</strong></label>
           <input id="power-slider" type="range" min="0" max="100" value="55" />
-          <div class="range-hints">
-            <span>GUARD</span>
-            <span>DRAW</span>
-            <span>TAKEOUT</span>
-          </div>
         </div>
 
-        <div class="control-block">
-          <div class="label-row">SPIN / CURL</div>
-          <div class="spin-toggle">
-            <button id="spin-ccw" class="btn-chip active">↺ IN-TURN (L)</button>
-            <button id="spin-cw" class="btn-chip">↻ OUT-TURN (R)</button>
-          </div>
+        <div class="dock-group spin-group">
+          <button id="spin-ccw" class="btn-chip active" title="In-turn counter-clockwise (Q)">↺ CCW</button>
+          <button id="spin-cw" class="btn-chip" title="Out-turn clockwise (E)">↻ CW</button>
         </div>
 
-        <button id="btn-throw" class="btn-action deliver">DELIVER STONE</button>
-        <button id="btn-sweep" class="btn-action sweep" disabled>HOLD TO SWEEP</button>
+        <div class="dock-group action-group">
+          <button id="btn-throw" class="btn-action deliver">DELIVER</button>
+          <button id="btn-sweep" class="btn-action sweep" disabled>SWEEP</button>
+        </div>
 
-        <div class="control-block divider">
-          <label for="diff-select">AI SKIP TIER</label>
-          <select id="diff-select">
-            <option value="club">Club (Easy)</option>
-            <option value="provincial" selected>Provincial (Balanced)</option>
-            <option value="championship">Championship (Hard)</option>
+        <div class="dock-group tier-group">
+          <select id="venue-select" aria-label="Rink Venue">
+            <option value="alpine" selected>Alpine</option>
+            <option value="fjord">Fjord</option>
+            <option value="championship">Champ Hall</option>
+          </select>
+          <select id="mode-select" aria-label="Play Mode">
+            <option value="match" selected>Match</option>
+            <option value="drills">Drills</option>
+          </select>
+          <select id="diff-select" aria-label="AI Skip Difficulty">
+            <option value="club">Club</option>
+            <option value="provincial" selected>Prov.</option>
+            <option value="championship">Champ</option>
           </select>
         </div>
 
-        <div class="util-row">
-          <button id="btn-mute" class="btn-ghost">AUDIO ON</button>
-          <button id="btn-restart" class="btn-ghost">NEW MATCH</button>
+        <div class="dock-group util-group">
+          <button id="btn-bgm" class="btn-ghost active" title="Toggle Ambient BGM">BGM</button>
+          <button id="btn-mute" class="btn-ghost" title="Toggle All Audio">SFX</button>
+          <button id="btn-restart" class="btn-ghost" title="Restart">NEW</button>
         </div>
-
-        <div class="mini-legend">
-          <div><span class="dot red"></span> Drag on ice to aim</div>
-          <div><span class="dot ice"></span> Sweep reduces friction &amp; curl</div>
-          <div><span class="dot gold"></span> Free Guard Zone active</div>
-        </div>
-      </aside>
+      </footer>
     </div>
 
     <script type="module" src="./src/main.js"></script>

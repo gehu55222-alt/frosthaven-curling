@@ -1,125 +1,111 @@
-// Pointer and keyboard controls for the sheet.
+// Pointer + keyboard controls.
 //
-// Two input styles share one aim model in game.js:
-//   * Dragging on the ice points the delivery line and stretches the
-//     weight with distance from the hack; releasing keeps the aim.
-//   * Arrow keys / WASD nudge line and weight in fixed steps, Q and E
-//     choose the handle, Space or Enter delivers.
-// While Crimson's stone is travelling, holding the pointer (or Space)
-// works the brushes.  H or M tucks the side menus away at any time.
-//
-// Everything here is a thin translation layer: no game rule lives in
-// this file, it only turns gestures into verbs on the match object.
+// Pointer: drag on the sheet to aim, press-and-hold while your stone slides
+// to sweep. Keyboard mirrors both, plus H/M for the HUD. All game rules
+// (whose turn, which phase) are enforced by the game object itself; this
+// module only translates events into game calls.
 
 import { VIEW, SHEET, STONE } from './constants.js';
 
-// Aim geometry: a cursor closer than this to the hack is treated as
-// "not aiming yet" so a stray click near the delivery end cannot
-// yank the line sideways.
-const MIN_AIM_RISE = 30;
-// Cursor travel (logical pixels up the sheet) mapped onto the full
-// weight range, after a dead zone at the bottom of the drag.
-const WEIGHT_DEAD_ZONE = 120;
-const WEIGHT_TRAVEL = 410;
+// Aim nudges per key press.
+const ANGLE_STEP = 0.015;
+const SPEED_STEP = 12;
+// Drag geometry: how far up the sheet the cursor sits maps onto throw weight.
+const DRAG_FLOOR = 120;
+const DRAG_RANGE = 410;
+const MIN_DRAG_RISE = 30;
 
-// Keyboard aim steps.
-const LINE_STEP = 0.015; // radians per tap
-const WEIGHT_STEP = 12; // speed units per tap
+const clamp01 = (value) => Math.min(1, Math.max(0, value));
 
-const clamp01 = (value) => Math.max(0, Math.min(1, value));
+// Keys the page must not scroll / activate buttons for.
+const SWALLOWED_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space']);
+
+// While aiming: code -> action. Throwing is handled separately because it
+// shares Space with sweeping and match-start.
+const AIM_KEYS = {
+  ArrowLeft: (game) => game.adjustAim(-ANGLE_STEP, 0),
+  KeyA: (game) => game.adjustAim(-ANGLE_STEP, 0),
+  ArrowRight: (game) => game.adjustAim(ANGLE_STEP, 0),
+  KeyD: (game) => game.adjustAim(ANGLE_STEP, 0),
+  ArrowUp: (game) => game.adjustAim(0, SPEED_STEP),
+  KeyW: (game) => game.adjustAim(0, SPEED_STEP),
+  ArrowDown: (game) => game.adjustAim(0, -SPEED_STEP),
+  KeyS: (game) => game.adjustAim(0, -SPEED_STEP),
+  KeyQ: (game) => game.setSpin(-1),
+  KeyE: (game) => game.setSpin(1),
+};
 
 export function bindInputs(canvas, game, onToggleHUD) {
-  // Gesture latches.  `dragging` tracks an aim drag in progress;
-  // `brushing` tracks a pointer held down to sweep a travelling stone.
-  const gesture = { dragging: false, brushing: false };
+  // Two distinct press gestures share the pointer: aiming drags, and
+  // hold-to-sweep during a slide. Track them separately so releasing one
+  // never cancels the other.
+  let aiming = false;
+  let sweepHeld = false;
 
-  function logicalPoint(event) {
-    const box = canvas.getBoundingClientRect();
+  const playerTurn = () => game.currentTeam === 'red';
+
+  function toLogical(evt) {
+    const rect = canvas.getBoundingClientRect();
     return {
-      x: ((event.clientX - box.left) / box.width) * VIEW.width,
-      y: ((event.clientY - box.top) / box.height) * VIEW.height,
+      x: ((evt.clientX - rect.left) / rect.width) * VIEW.width,
+      y: ((evt.clientY - rect.top) / rect.height) * VIEW.height,
     };
   }
 
   function aimAt(point) {
-    const sideways = point.x - SHEET.centerX;
-    const upSheet = SHEET.hackY - point.y;
-    if (upSheet < MIN_AIM_RISE) return;
-    const line = Math.atan2(sideways, upSheet);
-    const reach = Math.hypot(sideways, upSheet);
-    const weightFraction = clamp01((reach - WEIGHT_DEAD_ZONE) / WEIGHT_TRAVEL);
-    const speed = STONE.minSpeed + weightFraction * (STONE.maxSpeed - STONE.minSpeed);
-    game.setAim(line, speed);
+    const dx = point.x - SHEET.centerX;
+    const rise = SHEET.hackY - point.y;
+    if (rise < MIN_DRAG_RISE) return; // too close to the hack to read intent
+    const angle = Math.atan2(dx, rise);
+    const weight = clamp01((Math.hypot(dx, rise) - DRAG_FLOOR) / DRAG_RANGE);
+    game.setAim(angle, STONE.minSpeed + weight * (STONE.maxSpeed - STONE.minSpeed));
   }
 
-  const crimsonAiming = () => game.phase === 'aim' && game.currentTeam === 'red';
-  const crimsonSliding = () => game.phase === 'sliding' && game.currentTeam === 'red';
-
-  canvas.addEventListener('pointerdown', (event) => {
+  canvas.addEventListener('pointerdown', (evt) => {
     game.sound.unlock();
-    if (crimsonSliding()) {
-      gesture.brushing = true;
+    if (!playerTurn()) return;
+    if (game.phase === 'sliding') {
+      sweepHeld = true;
       game.setSweeping(true);
-    } else if (crimsonAiming()) {
-      gesture.dragging = true;
-      aimAt(logicalPoint(event));
+    } else if (game.phase === 'aim') {
+      aiming = true;
+      aimAt(toLogical(evt));
     }
   });
 
-  canvas.addEventListener('pointermove', (event) => {
-    if (gesture.dragging && crimsonAiming()) {
-      aimAt(logicalPoint(event));
-    }
+  canvas.addEventListener('pointermove', (evt) => {
+    if (aiming && playerTurn() && game.phase === 'aim') aimAt(toLogical(evt));
   });
 
   function releasePointer() {
-    gesture.dragging = false;
-    if (gesture.brushing) {
-      gesture.brushing = false;
+    aiming = false;
+    if (sweepHeld) {
+      sweepHeld = false;
       game.setSweeping(false);
     }
   }
   window.addEventListener('pointerup', releasePointer);
   canvas.addEventListener('pointerleave', releasePointer);
 
-  // Aim-phase key verbs, keyed by KeyboardEvent.code so layout and
-  // caps-lock state never change what a key does.
-  const AIM_KEYS = {
-    ArrowLeft: () => game.adjustAim(-LINE_STEP, 0),
-    KeyA: () => game.adjustAim(-LINE_STEP, 0),
-    ArrowRight: () => game.adjustAim(LINE_STEP, 0),
-    KeyD: () => game.adjustAim(LINE_STEP, 0),
-    ArrowUp: () => game.adjustAim(0, WEIGHT_STEP),
-    KeyW: () => game.adjustAim(0, WEIGHT_STEP),
-    ArrowDown: () => game.adjustAim(0, -WEIGHT_STEP),
-    KeyS: () => game.adjustAim(0, -WEIGHT_STEP),
-    KeyQ: () => game.setSpin(-1),
-    KeyE: () => game.setSpin(1),
-    Space: () => game.playerShoot(),
-    Enter: () => game.playerShoot(),
-  };
-
-  // Keys the page itself would otherwise scroll or activate with.
-  const PAGE_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space']);
-
-  window.addEventListener('keydown', (event) => {
-    if (event.code === 'KeyH' || event.code === 'KeyM') {
-      if (onToggleHUD) onToggleHUD();
+  window.addEventListener('keydown', (evt) => {
+    if (evt.code === 'KeyH' || evt.code === 'KeyM') {
+      onToggleHUD?.();
       return;
     }
-    if (PAGE_KEYS.has(event.code)) event.preventDefault();
+    if (SWALLOWED_KEYS.has(evt.code)) evt.preventDefault();
 
-    if (crimsonAiming()) {
-      const verb = AIM_KEYS[event.code];
-      if (verb) verb();
-    } else if (crimsonSliding()) {
-      if (event.code === 'Space') game.setSweeping(true);
+    const throwKey = evt.code === 'Space' || evt.code === 'Enter';
+    if (game.phase === 'aim' && playerTurn()) {
+      if (throwKey) game.playerShoot();
+      else AIM_KEYS[evt.code]?.(game);
+    } else if (game.phase === 'sliding' && playerTurn()) {
+      if (evt.code === 'Space') game.setSweeping(true);
     } else if (game.phase === 'title' || game.phase === 'match_over') {
-      if (event.code === 'Enter' || event.code === 'Space') game.startMatch();
+      if (throwKey) game.startMatch();
     }
   });
 
-  window.addEventListener('keyup', (event) => {
-    if (event.code === 'Space') game.setSweeping(false);
+  window.addEventListener('keyup', (evt) => {
+    if (evt.code === 'Space') game.setSweeping(false);
   });
 }
