@@ -398,7 +398,9 @@ window.__FROSTHAVEN_DEMO__ = {
     }
     game.isSweeping = true;
     game.sweepPhase = 0.85;
-    game.addCallout('HURRY HARD!', game.activeStone.x, game.activeStone.y - 60, '#bfeaff');
+    // Clear callouts the fast-forward produced (e.g. a fading TAKEOUT!);
+    // the renderer's sweeping shout is the single HURRY HARD! on frame.
+    game.callouts = [];
     renderer.render(game);
   },
 
@@ -459,6 +461,7 @@ requestAnimationFrame(frame);
 // Showcase routing: cover keeps the broadcast bar visible, the two action
 // frames hide the dock for a clean ice shot, end shows the stat sheet.
 const showcaseView = new URLSearchParams(window.location.search).get('view');
+if (showcaseView) dom.appRoot.classList.add('no-transition');
 if (showcaseView === 'cover') {
   window.__FROSTHAVEN_DEMO__.setupMidEndShowcase();
   setHudHidden(false);

@@ -298,6 +298,9 @@ export class CurlingGame {
   /* ------------------------------------------------------------ effects */
 
   addCallout(text, x, y, color = CALLOUT_INK.banner) {
+    // One floating shout per text at a time: a repeat replaces the older
+    // copy instead of stacking on top of it.
+    this.callouts = this.callouts.filter((c) => c.text !== text);
     this.callouts.push({ text, x, y, color, life: 1.45, maxLife: 1.45, vy: -18 });
   }
 

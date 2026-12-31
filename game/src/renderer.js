@@ -1107,11 +1107,15 @@ export class CurlingRenderer {
     // Tick marks for draw / guard / takeout neighbourhoods.
     ctx.fillStyle = 'rgba(255,255,255,0.55)';
     for (const k of [0.42, 0.58, 0.9]) ctx.fillRect(44 + 182 * k, 318, 2, 16);
-    ctx.font = `600 11px ${FONT_STACK}`;
+    ctx.font = `600 10px ${FONT_STACK}`;
     ctx.fillStyle = 'rgba(225,236,248,0.65)';
-    ctx.fillText('GUARD', 44 + 182 * 0.42 - 16, 348);
-    ctx.fillText('DRAW', 44 + 182 * 0.58 - 13, 348);
-    ctx.fillText('HIT', 44 + 182 * 0.9 - 8, 348);
+    ctx.textAlign = 'center';
+    // Centres spread wider than the tick marks so GUARD and DRAW keep a
+    // clear gap between them even at thumbnail size.
+    ctx.fillText('GUARD', 110, 348);
+    ctx.fillText('DRAW', 160, 348);
+    ctx.fillText('HIT', 44 + 182 * 0.9, 348);
+    ctx.textAlign = 'left';
 
     ctx.font = `700 13px ${FONT_STACK}`;
     ctx.fillStyle = '#f7f1e3';

@@ -89,6 +89,13 @@ input:focus-visible {
   pointer-events: none;
 }
 
+/* Showcase captures (?view=...) set the HUD state instantly so a
+   screenshot never catches the dock mid-slide as a translucent ghost. */
+#app.no-transition,
+#app.no-transition #control-dock {
+  transition: none;
+}
+
 /* ------------------------------------------------------------------ */
 /* Broadcast scoreboard bar                                            */
 /* ------------------------------------------------------------------ */
