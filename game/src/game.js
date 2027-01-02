@@ -1,12 +1,12 @@
-// Frosthaven Curling — match/drill state machine.
-//
-// Two play modes share one sheet simulation:
-//   * "match"  — ends, hammer rotation, blank ends, extra end on a tie.
-//   * "drills" — a preset layout, one red stone, pass/star judgement.
-// The renderer only reads fields off this object; the HUD only receives the
-// plain snapshot built by emitUI(). Keep both surfaces stable.
+// Frosthaven Curling v4.1 — match state machine.
+// One class owns the whole loop: Classic Match ends, the six Skill Drills,
+// Precision Release power zones, the Precision Streak / hot-hand multiplier,
+// tactical shot ratings (Draw, Guard, Takeout, Hammer Clutch), venue ice
+// personalities, free-guard-zone restoration, and end/match settlement.
+// Rendering and DOM live elsewhere; this module only advances state and
+// broadcasts a plain snapshot through the onUIUpdate callback.
 
-import { SHEET, STONE, PHYSICS, MATCH_DEFAULTS, VENUES, DRILLS } from './constants.js';
+import { SHEET, STONE, PHYSICS, MATCH_DEFAULTS, VENUES, DRILLS, POWER_ZONES } from './constants.js';
 import {
   stepStoneMotion,
   resolveStoneCollisions,
@@ -19,65 +19,129 @@ import {
 } from './physics.js';
 import { chooseAIShot } from './ai.js';
 
+// ---------------------------------------------------------------------------
+// Small shared helpers
+// ---------------------------------------------------------------------------
+
 const AIM_ANGLE_LIMIT = 0.42;
-const TRAIL_HISTORY = 4;
-const TAKEOUT_IMPACT = 180;
+const CALLOUT_LIFE = 1.45;
+const TAKEOUT_IMPACT_SPEED = 180;
 
-const clamp = (value, lo, hi) => (value < lo ? lo : value > hi ? hi : value);
-const rivalOf = (team) => (team === 'red' ? 'yellow' : 'red');
-const speedOf = (stone) => Math.hypot(stone.vx, stone.vy);
+function clamp(value, low, high) {
+  return Math.max(low, Math.min(high, value));
+}
 
-// Palette for the floating announcements, keyed by who/what they celebrate.
-const CALLOUT_INK = {
-  banner: '#ffe29a',
-  drill: '#7ce0ff',
-  ai: '#ffd86b',
-  red: '#ff9b98',
-  yellow: '#ffd86b',
-  blank: '#cfe8f8',
-  pass: '#8ef5c2',
-  retry: '#ffab9e',
-  fgz: '#90e0ef',
-  takeout: '#ffefc2',
-};
+function opponentOf(team) {
+  return team === 'red' ? 'yellow' : 'red';
+}
+
+function stoneSpeed(stone) {
+  return Math.hypot(stone.vx, stone.vy);
+}
+
+function isStillMoving(stone) {
+  return !stone.removed && stoneSpeed(stone) > STONE.stopSpeed;
+}
+
+function blankStats() {
+  return {
+    shotsTaken: 0,
+    goodShots: 0,
+    totalDistToTee: 0,
+    distSamples: 0,
+    takeouts: 0,
+    sweptPx: 0,
+    drillsPassed: 0,
+    streak: 0,
+    bestStreak: 0,
+    masteryPoints: 0,
+    lastRating: null,
+    ratings: { draw: 0, guard: 0, takeout: 0, hammerClutch: 0 },
+    shotLog: [],
+  };
+}
+
+function restingStone(id, team, offsetX, offsetY, spin, angle) {
+  return {
+    id,
+    team,
+    x: SHEET.centerX + offsetX,
+    y: SHEET.teeY + offsetY,
+    vx: 0,
+    vy: 0,
+    spin,
+    omega: 0,
+    angle,
+    removed: false,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Precision Release / Streak / Mastery tables (also read by the renderer)
+// ---------------------------------------------------------------------------
+
+/** Which power band a delivery speed falls in, with its 0..1 position. */
+export function getPowerZone(speed) {
+  const span = STONE.maxSpeed - STONE.minSpeed;
+  const ratio = clamp((speed - STONE.minSpeed) / span, 0, 1);
+  const zone = POWER_ZONES.find((band) => ratio >= band.min && ratio <= band.max);
+  return { ...(zone ?? POWER_ZONES[1]), ratio };
+}
+
+/** Hot-hand multiplier earned by consecutive rated shots. */
+export function getStreakMultiplier(streak) {
+  if (streak >= 4) return 2.5;
+  if (streak === 3) return 2.0;
+  if (streak === 2) return 1.5;
+  return 1.0;
+}
+
+/** Letter grade shown on the settlement / REMATCH screen. */
+export function getMasteryGrade(masteryPoints) {
+  if (masteryPoints >= 950) return 'S';
+  if (masteryPoints >= 650) return 'A';
+  if (masteryPoints >= 350) return 'B';
+  return 'C';
+}
+
+// ---------------------------------------------------------------------------
+// Game
+// ---------------------------------------------------------------------------
 
 export class CurlingGame {
   constructor(sound, onUIUpdate) {
     this.sound = sound;
     this.onUIUpdate = onUIUpdate;
-    // Settings that survive a match reset.
     this.difficulty = 'provincial';
     this.venueId = 'alpine';
-    this.mode = 'match';
+    this.mode = 'match'; // 'match' | 'drills'
     this.drillIndex = 0;
     this.drillResult = null;
     this.totalEnds = MATCH_DEFAULTS.totalEnds;
     this.stonesPerTeam = MATCH_DEFAULTS.stonesPerTeam;
     this.pulseTime = 0;
+    // Build a clean match first, then dress the sheet for the title hero.
     this.resetMatch(false);
+    this.populateHeroShowcase();
   }
 
-  /* ---------------------------------------------------------- settings */
+  // -- Configuration -------------------------------------------------------
 
   getVenue() {
-    return VENUES[this.venueId] ?? VENUES.alpine;
+    return VENUES[this.venueId] || VENUES.alpine;
   }
 
   setVenue(venueId) {
-    if (!(venueId in VENUES)) return;
+    if (!VENUES[venueId]) return;
     this.venueId = venueId;
     this.refreshForecast();
     this.emitUI();
   }
 
   setMode(mode) {
-    if (mode === 'drills') {
-      this.mode = 'drills';
-      this.startDrill(this.drillIndex);
-    } else {
-      this.mode = 'match';
-      this.startMatch();
-    }
+    this.mode = mode === 'drills' ? 'drills' : 'match';
+    if (this.mode === 'drills') this.startDrill(this.drillIndex);
+    else this.startMatch();
   }
 
   setDifficulty(diff) {
@@ -90,28 +154,39 @@ export class CurlingGame {
     if (this.phase === 'title') this.emitUI();
   }
 
-  /* ------------------------------------------------------------- setup */
-
   createFreshStats() {
-    return {
-      shotsTaken: 0,
-      goodShots: 0,
-      totalDistToTee: 0,
-      distSamples: 0,
-      takeouts: 0,
-      sweptPx: 0,
-      drillsPassed: 0,
-    };
+    return blankStats();
   }
 
-  // Wipe every visual effect layer in one place.
-  _clearEffects() {
-    this.trails = [];
-    this.particles = [];
-    this.shockwaves = [];
-    this.callouts = [];
-    this.activeStone = null;
-    this.activeTrail = null;
+  // -- Scene setup ---------------------------------------------------------
+
+  // Decorative mid-end sheet sitting behind the non-blocking title banner.
+  populateHeroShowcase() {
+    this.stones = [
+      restingStone(101, 'yellow', -28, 26, 1, 0.55),
+      restingStone(102, 'red', 16, 4, -1, -0.62),
+      restingStone(103, 'yellow', -62, -22, 1, 1.05),
+      restingStone(104, 'red', 52, -38, -1, -0.35),
+      restingStone(105, 'red', 2, 134, 1, 0.25),
+    ];
+    this.trails = [
+      {
+        ageAlpha: 0.9,
+        points: Array.from({ length: 34 }, (_, i) => ({
+          x: SHEET.centerX + Math.sin(i * 0.13) * 32 - 14,
+          y: SHEET.hackY - 58 - i * 13.5,
+          swept: i >= 8 && i <= 26,
+        })),
+      },
+    ];
+    this.end = 2;
+    this.scores = { red: 2, yellow: 0 };
+    this.hammer = 'red';
+    this.endHistory = [{ end: 1, red: 2, yellow: 0 }];
+    this.stonesLeft = { red: 4, yellow: 3 };
+    this.aim = { angle: -0.12, speed: 372, spin: 1 };
+    this.refreshForecast();
+    this.emitUI();
   }
 
   resetMatch(autoStart = true) {
@@ -119,18 +194,23 @@ export class CurlingGame {
     this.drillResult = null;
     this.end = 1;
     this.isExtraEnd = false;
-    // Yellow holds the hammer first, so red throws the opening stone.
     this.hammer = 'yellow';
-    this.currentTeam = rivalOf(this.hammer);
+    this.currentTeam = opponentOf(this.hammer);
     this.scores = { red: 0, yellow: 0 };
     this.endHistory = [];
     this.stonesLeft = { red: this.stonesPerTeam, yellow: this.stonesPerTeam };
     this.stones = [];
-    this._clearEffects();
+    this.trails = [];
+    this.particles = [];
+    this.shockwaves = [];
+    this.callouts = [];
+    this.activeStone = null;
+    this.activeTrail = null;
     this.phase = autoStart ? 'aim' : 'title';
     this.aim = { angle: 0.125, speed: 370, spin: -1 };
     this.isSweeping = false;
     this.sweepPhase = 0;
+    this.sweepPulse = 0;
     this.takeoutCalledThisShot = false;
     this.aiTimer = 0;
     this.endSummaryTimer = 0;
@@ -148,8 +228,8 @@ export class CurlingGame {
   startMatch() {
     this.sound.unlock();
     this.resetMatch(true);
-    const opener = this.currentTeam === 'red' ? 'YOUR' : 'AI';
-    this.addCallout(`END 1 — ${opener} FIRST STONE`, SHEET.centerX, 370, CALLOUT_INK.banner);
+    const first = this.currentTeam === 'red' ? 'YOUR' : 'AI';
+    this.addCallout(`END 1 — ${first} FIRST STONE`, SHEET.centerX, 370, '#ffe29a');
   }
 
   startDrill(idx = 0) {
@@ -158,22 +238,30 @@ export class CurlingGame {
     const count = DRILLS.length;
     this.drillIndex = ((idx % count) + count) % count;
     const drill = DRILLS[this.drillIndex];
+
     this.drillResult = null;
     this.accum = 0;
     this.stones = drill.preset.map((preset) => ({ ...preset }));
-    this._clearEffects();
+    this.trails = [];
+    this.particles = [];
+    this.shockwaves = [];
+    this.callouts = [];
+    this.activeStone = null;
+    this.activeTrail = null;
     this.currentTeam = 'red';
     this.stonesLeft = { red: 1, yellow: 0 };
     this.aim = { ...drill.recommendedAim };
     this.phase = 'aim';
     this.isSweeping = false;
+    this.sweepPulse = 0;
     this.takeoutCalledThisShot = false;
+
     this.refreshForecast();
     this.addCallout(
       `DRILL ${this.drillIndex + 1}: ${drill.title.toUpperCase()}`,
       SHEET.centerX,
       370,
-      CALLOUT_INK.drill,
+      '#7ce0ff'
     );
     this.emitUI();
   }
@@ -182,51 +270,46 @@ export class CurlingGame {
     this.startDrill(this.drillIndex + 1);
   }
 
-  /* --------------------------------------------------------------- aim */
+  // -- Aiming --------------------------------------------------------------
 
-  _playerAiming() {
+  #playerIsAiming() {
     return this.phase === 'aim' && this.currentTeam === 'red';
   }
 
-  _applyAim(angle, speed) {
+  adjustAim(deltaAngle, deltaSpeed) {
+    if (!this.#playerIsAiming()) return;
+    this.setAim(this.aim.angle + deltaAngle, this.aim.speed + deltaSpeed);
+  }
+
+  setAim(angle, speed) {
+    if (!this.#playerIsAiming()) return;
     this.aim.angle = clamp(angle, -AIM_ANGLE_LIMIT, AIM_ANGLE_LIMIT);
     this.aim.speed = clamp(speed, STONE.minSpeed, STONE.maxSpeed);
     this.refreshForecast();
     this.emitUI();
   }
 
-  adjustAim(deltaAngle, deltaSpeed) {
-    if (!this._playerAiming()) return;
-    this._applyAim(this.aim.angle + deltaAngle, this.aim.speed + deltaSpeed);
-  }
-
-  setAim(angle, speed) {
-    if (!this._playerAiming()) return;
-    this._applyAim(angle, speed);
-  }
-
   toggleSpin() {
-    if (!this._playerAiming()) return;
+    if (!this.#playerIsAiming()) return;
     this.aim.spin = -this.aim.spin;
     this.refreshForecast();
     this.emitUI();
   }
 
   setSpin(spin) {
-    if (!this._playerAiming()) return;
+    if (!this.#playerIsAiming()) return;
     this.aim.spin = spin >= 0 ? 1 : -1;
     this.refreshForecast();
     this.emitUI();
   }
 
   setSweeping(active) {
-    // Sweeping only exists while a stone travels; the AI's own sweep
-    // decision is not the player's to override.
     if (this.phase !== 'sliding' || !this.activeStone) {
       this.isSweeping = false;
-    } else if (this.currentTeam === 'red') {
-      this.isSweeping = Boolean(active);
+      return;
     }
+    // The AI decides its own sweeping; only the player's broom is manual.
+    if (this.currentTeam === 'red') this.isSweeping = Boolean(active);
   }
 
   refreshForecast() {
@@ -236,30 +319,30 @@ export class CurlingGame {
     this.predictionSweep = predictTrajectory(angle, speed, spin, true, 640, venue);
   }
 
-  /* ---------------------------------------------------------- delivery */
+  // -- Delivery ------------------------------------------------------------
 
   stonesThrownInEnd() {
-    const thrown = (team) => this.stonesPerTeam - this.stonesLeft[team];
-    return thrown('red') + thrown('yellow');
+    const thrownRed = this.stonesPerTeam - this.stonesLeft.red;
+    const thrownYellow = this.stonesPerTeam - this.stonesLeft.yellow;
+    return thrownRed + thrownYellow;
   }
 
-  // Free-guard-zone protection applies only to the first three stones of an
-  // end: remember where the opponent's guards sat so they can be restored.
-  _snapshotGuards() {
-    const protected_ =
-      this.mode === 'match' && MATCH_DEFAULTS.freeGuardZone && this.stonesThrownInEnd() < 3;
-    if (!protected_) {
+  // Remember protected guards before an early-end delivery so a knocked-out
+  // guard can be put back once the shot settles (free guard zone rule).
+  #snapshotProtectedGuards() {
+    const earlyEnd = this.mode === 'match' && MATCH_DEFAULTS.freeGuardZone && this.stonesThrownInEnd() < 3;
+    if (!earlyEnd) {
       this.fgzSnapshot = [];
       return;
     }
     this.fgzSnapshot = this.stones
-      .filter((s) => !s.removed && s.team !== this.currentTeam && isInFreeGuardZone(s))
-      .map((s) => ({ stone: s, x: s.x, y: s.y }));
+      .filter((stone) => !stone.removed && stone.team !== this.currentTeam && isInFreeGuardZone(stone))
+      .map((stone) => ({ stone, x: stone.x, y: stone.y }));
   }
 
   deliverStone(angle, speed, spin, aiSweep = false) {
     this.sound.unlock();
-    this._snapshotGuards();
+    this.#snapshotProtectedGuards();
 
     const stone = {
       id: this.stoneIdSeq++,
@@ -274,34 +357,34 @@ export class CurlingGame {
       removed: false,
     };
 
-    if (stone.team === 'red') this.stats.shotsTaken += 1;
-    this.stonesLeft[stone.team] = Math.max(0, this.stonesLeft[stone.team] - 1);
+    if (this.currentTeam === 'red') this.stats.shotsTaken++;
+    this.stonesLeft[this.currentTeam] = Math.max(0, this.stonesLeft[this.currentTeam] - 1);
     this.stones.push(stone);
     this.activeStone = stone;
 
     this.activeTrail = { points: [{ x: stone.x, y: stone.y, swept: false }], ageAlpha: 1 };
     this.trails.push(this.activeTrail);
-    while (this.trails.length > TRAIL_HISTORY) this.trails.shift();
+    if (this.trails.length > 4) this.trails.shift();
 
-    this.isSweeping = stone.team === 'yellow' ? aiSweep : false;
+    this.isSweeping = this.currentTeam === 'yellow' ? aiSweep : false;
     this.takeoutCalledThisShot = false;
+    this.sweepPulse = 0;
     this.phase = 'sliding';
     this.sound.playRelease();
     this.emitUI();
   }
 
   playerShoot() {
-    if (!this._playerAiming()) return;
+    if (!this.#playerIsAiming()) return;
     this.deliverStone(this.aim.angle, this.aim.speed, this.aim.spin);
   }
 
-  /* ------------------------------------------------------------ effects */
+  // -- Feedback effects ----------------------------------------------------
 
-  addCallout(text, x, y, color = CALLOUT_INK.banner) {
-    // One floating shout per text at a time: a repeat replaces the older
-    // copy instead of stacking on top of it.
-    this.callouts = this.callouts.filter((c) => c.text !== text);
-    this.callouts.push({ text, x, y, color, life: 1.45, maxLife: 1.45, vy: -18 });
+  addCallout(text, x, y, color = '#ffe29a') {
+    // One copy of any message at a time, so repeats never stack as ghosts.
+    this.callouts = this.callouts.filter((callout) => callout.text !== text);
+    this.callouts.push({ text, x, y, color, life: CALLOUT_LIFE, maxLife: CALLOUT_LIFE, vy: -18 });
   }
 
   spawnShockwave(x, y, maxR = 64, color = '#ffe6a3') {
@@ -309,14 +392,14 @@ export class CurlingGame {
   }
 
   spawnParticles(x, y, count, color, speedMin, speedMax, sizeMin = 1.6, sizeMax = 3.8) {
-    for (let n = 0; n < count; n += 1) {
-      const heading = Math.random() * Math.PI * 2;
-      const pace = speedMin + Math.random() * (speedMax - speedMin);
+    for (let i = 0; i < count; i++) {
+      const direction = Math.random() * Math.PI * 2;
+      const speed = speedMin + Math.random() * (speedMax - speedMin);
       this.particles.push({
         x,
         y,
-        vx: Math.cos(heading) * pace,
-        vy: Math.sin(heading) * pace,
+        vx: Math.cos(direction) * speed,
+        vy: Math.sin(direction) * speed,
         size: sizeMin + Math.random() * (sizeMax - sizeMin),
         color,
         life: 0.28 + Math.random() * 0.34,
@@ -325,193 +408,282 @@ export class CurlingGame {
     }
   }
 
-  // Age the cosmetic layers; they tick in every phase.
-  _ageEffects(dt) {
-    // Older trails fade, the live one stays bright.
-    this.trails.forEach((trail, i) => {
-      if (i < this.trails.length - 1) {
-        trail.ageAlpha = Math.max(0.16, trail.ageAlpha - dt * 0.08);
-      }
-    });
+  #ageEffects(dt) {
+    // Older trails fade; the newest keeps full strength.
+    for (let i = 0; i < this.trails.length - 1; i++) {
+      const trail = this.trails[i];
+      trail.ageAlpha = Math.max(0.16, trail.ageAlpha - dt * 0.08);
+    }
+
     this.shake = Math.max(0, this.shake - dt * 20);
 
-    this.shockwaves = this.shockwaves.filter((wave) => {
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      const wave = this.shockwaves[i];
       wave.life -= dt;
       const progress = 1 - Math.max(0, wave.life / wave.maxLife);
-      wave.r = 10 + (wave.maxR - 10) * (1 - (1 - progress) ** 2);
-      return wave.life > 0;
-    });
+      wave.r = 10 + (wave.maxR - 10) * (1 - (1 - progress) * (1 - progress));
+      if (wave.life <= 0) this.shockwaves.splice(i, 1);
+    }
 
-    this.particles = this.particles.filter((p) => {
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.vx *= 0.93;
-      p.vy *= 0.93;
-      p.life -= dt;
-      return p.life > 0;
-    });
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const particle = this.particles[i];
+      particle.x += particle.vx * dt;
+      particle.y += particle.vy * dt;
+      particle.vx *= 0.93;
+      particle.vy *= 0.93;
+      particle.life -= dt;
+      if (particle.life <= 0) this.particles.splice(i, 1);
+    }
 
-    this.callouts = this.callouts.filter((c) => {
-      c.y += c.vy * dt;
-      c.life -= dt;
-      return c.life > 0;
-    });
+    for (let i = this.callouts.length - 1; i >= 0; i--) {
+      const callout = this.callouts[i];
+      callout.y += callout.vy * dt;
+      callout.life -= dt;
+      if (callout.life <= 0) this.callouts.splice(i, 1);
+    }
   }
 
-  /* -------------------------------------------------------------- loop */
+  // -- Tactical rating -----------------------------------------------------
+
+  // Classify the player's just-finished shot. Priority: hammer clutch on the
+  // last stone, then a called takeout, a tight draw, a centre guard, and
+  // finally any stone resting in the house. Points scale with the streak.
+  evaluatePlayerShotRating() {
+    const stone = this.activeStone;
+    if (!stone || stone.team !== 'red') return null;
+
+    const isLastStoneOfEnd = this.stonesLeft.red === 0 && this.stonesLeft.yellow === 0;
+    const hammerClutchShot = this.hammer === 'red' && isLastStoneOfEnd;
+    const dist = stone.removed ? 999 : distanceToButton(stone);
+    const centredGuard =
+      !stone.removed && isInFreeGuardZone(stone) && Math.abs(stone.x - SHEET.centerX) <= 68;
+    const restingInHouse = !stone.removed && dist <= SHEET.r12;
+    const tightDraw = !stone.removed && dist <= SHEET.r8;
+
+    let ratingKey = 'adjust';
+    let label = 'ADJUST';
+    let basePoints = 0;
+
+    if (hammerClutchShot && (dist <= SHEET.r4 || this.takeoutCalledThisShot)) {
+      ratingKey = 'hammerClutch';
+      label = 'HAMMER CLUTCH';
+      basePoints = 220;
+    } else if (this.takeoutCalledThisShot) {
+      ratingKey = 'takeout';
+      label = 'TAKEOUT';
+      basePoints = 150;
+    } else if (tightDraw) {
+      ratingKey = 'draw';
+      label = 'DRAW';
+      basePoints = dist <= SHEET.rButton + 6 ? 180 : dist <= SHEET.r4 ? 140 : 105;
+    } else if (centredGuard) {
+      ratingKey = 'guard';
+      label = 'GUARD';
+      basePoints = 95;
+    } else if (restingInHouse) {
+      ratingKey = 'draw';
+      label = 'DRAW';
+      basePoints = 75;
+    }
+
+    if (basePoints === 0) {
+      this.stats.streak = 0;
+      this.stats.lastRating = { label, pts: 0, mult: 1.0 };
+      return { label, pts: 0, mult: 1.0 };
+    }
+
+    this.stats.goodShots++;
+    this.stats.streak++;
+    this.stats.bestStreak = Math.max(this.stats.bestStreak, this.stats.streak);
+    const mult = getStreakMultiplier(this.stats.streak);
+    const earned = Math.round(basePoints * mult);
+    this.stats.masteryPoints += earned;
+    if (this.stats.ratings[ratingKey] !== undefined) this.stats.ratings[ratingKey]++;
+    this.stats.lastRating = { label, pts: earned, mult };
+    this.stats.shotLog.push({
+      label,
+      pts: earned,
+      mult,
+      dist: stone.removed ? null : Math.round(dist),
+    });
+    return { label, pts: earned, mult };
+  }
+
+  // -- Frame step ----------------------------------------------------------
 
   step(frameDt) {
     const dt = Math.min(0.05, frameDt);
     this.pulseTime += dt;
-    this._ageEffects(dt);
+    this.#ageEffects(dt);
 
-    switch (this.phase) {
-      case 'ai_thinking':
-        this.aiTimer -= dt;
-        if (this.aiTimer <= 0) this._deliverAIShot();
-        return;
-      case 'end_summary':
-        this.endSummaryTimer -= dt;
-        if (this.endSummaryTimer <= 0) this.advanceAfterEnd();
-        return;
-      case 'sliding':
-        break;
-      default:
-        this.sound.updateSlide(0, false, 0);
-        return;
+    if (this.phase === 'ai_thinking') {
+      this.aiTimer -= dt;
+      if (this.aiTimer <= 0) {
+        const shot = chooseAIShot(this.stones, 'yellow', this.difficulty);
+        this.lastAIShotType = shot.type;
+        this.addCallout(`AI: ${shot.type.replaceAll('_', ' ')}`, SHEET.centerX, 368, '#ffd86b');
+        this.deliverStone(shot.aimAngle, shot.speed, shot.spin, shot.sweep);
+      }
+      return;
     }
 
-    const moving = this._simulateSlide(dt);
-    const active = this.activeStone;
-    const audibleSpeed = active && !active.removed ? speedOf(active) : 0;
-    this.sound.updateSlide(audibleSpeed / STONE.maxSpeed, this.isSweeping, this.sweepPhase);
-    if (!moving) this.finishTurn();
+    if (this.phase === 'end_summary') {
+      this.endSummaryTimer -= dt;
+      if (this.endSummaryTimer <= 0) this.advanceAfterEnd();
+      return;
+    }
+
+    if (this.phase !== 'sliding') {
+      this.sound.updateSlide(0, false, 0);
+      this.sweepPulse = Math.max(0, this.sweepPulse - dt * 2.5);
+      return;
+    }
+
+    const anyMoving = this.#advanceSliding(dt);
+
+    const activeSpeed =
+      this.activeStone && !this.activeStone.removed ? stoneSpeed(this.activeStone) : 0;
+    this.sound.updateSlide(activeSpeed / STONE.maxSpeed, this.isSweeping, this.sweepPhase);
+
+    if (!anyMoving) this.finishTurn();
   }
 
-  _deliverAIShot() {
-    const shot = chooseAIShot(this.stones, 'yellow', this.difficulty);
-    this.lastAIShotType = shot.type;
-    this.addCallout(`AI: ${shot.type.replaceAll('_', ' ')}`, SHEET.centerX, 368, CALLOUT_INK.ai);
-    this.deliverStone(shot.aimAngle, shot.speed, shot.spin, shot.sweep);
-  }
-
-  // Fixed-step physics. Returns whether anything is still moving afterwards.
-  _simulateSlide(dt) {
+  // Fixed-step physics while a stone is in play. Returns whether anything is
+  // still moving once the accumulated frame time has been consumed.
+  #advanceSliding(dt) {
     const venue = this.getVenue();
     this.accum += dt;
-    let budget = PHYSICS.maxSubsteps;
-    let anyMoving = false;
+    let substeps = 0;
+    let anyMoving = this.stones.some(isStillMoving);
 
-    while (this.accum >= PHYSICS.dt && budget > 0) {
+    while (this.accum >= PHYSICS.dt && substeps < PHYSICS.maxSubsteps) {
       this.accum -= PHYSICS.dt;
-      budget -= 1;
+      substeps++;
 
-      const sweeping = this._sweepApplies();
-      if (sweeping) {
-        this.sweepPhase += PHYSICS.dt;
-        if (this.currentTeam === 'red') {
-          this.stats.sweptPx += speedOf(this.activeStone) * PHYSICS.dt * 0.22;
-        }
-      }
+      const sweepingNow = this.#sweepIsEffective();
+      this.#updateSweepFeedback(sweepingNow);
 
       for (const stone of this.stones) {
         if (stone.removed) continue;
-        stepStoneMotion(stone, PHYSICS.dt, sweeping && stone === this.activeStone, venue);
+        stepStoneMotion(stone, PHYSICS.dt, sweepingNow && stone === this.activeStone, venue);
         if (isStoneOutOfPlay(stone)) stone.removed = true;
       }
 
-      resolveStoneCollisions(this.stones, (cx, cy, impact) => this._onImpact(cx, cy, impact));
+      resolveStoneCollisions(this.stones, (cx, cy, impactSpeed) =>
+        this.#onStoneImpact(cx, cy, impactSpeed)
+      );
 
       // Movement is judged after collisions, which may restart a stone.
-      anyMoving = this.stones.some((s) => !s.removed && speedOf(s) > STONE.stopSpeed);
-      this._extendTrail(sweeping);
+      anyMoving = this.stones.some(isStillMoving);
+      this.#extendActiveTrail(sweepingNow);
     }
+
     return anyMoving;
   }
 
-  // Brushes only help between the hog line and just past the tee.
-  _sweepApplies() {
+  // Sweeping only bites between the delivery hog line and just past the tee.
+  #sweepIsEffective() {
     const stone = this.activeStone;
     return Boolean(
       this.isSweeping &&
         stone &&
         !stone.removed &&
         stone.y < SHEET.hogDeliveryY &&
-        stone.y > SHEET.teeY - 40,
+        stone.y > SHEET.teeY - 40
     );
   }
 
-  _onImpact(cx, cy, impactSpeed) {
+  #updateSweepFeedback(sweepingNow) {
+    if (!sweepingNow) {
+      this.sweepPulse = Math.max(0, this.sweepPulse - PHYSICS.dt * 2.4);
+      return;
+    }
+    this.sweepPhase += PHYSICS.dt;
+    this.sweepPulse = Math.min(1, this.sweepPulse + PHYSICS.dt * 3.8);
+    if (this.currentTeam === 'red') {
+      this.stats.sweptPx += stoneSpeed(this.activeStone) * PHYSICS.dt * 0.22;
+    }
+  }
+
+  #onStoneImpact(cx, cy, impactSpeed) {
     this.sound.playClack(impactSpeed);
     this.shake = Math.min(8.5, this.shake + impactSpeed / 52);
     this.spawnShockwave(
       cx,
       cy,
       Math.min(96, 44 + impactSpeed * 0.13),
-      impactSpeed > TAKEOUT_IMPACT ? '#ffe194' : '#cceeff',
+      impactSpeed > TAKEOUT_IMPACT_SPEED ? '#ffe194' : '#cceeff'
     );
-    // Ice spray: white core, warm and cool flecks around it.
-    const spray = [
-      [16, '#ffffff', 55, 200, 1.8, 3.8],
-      [8, '#ffd166', 40, 140, 1.4, 3.0],
-      [8, '#a8e4ff', 35, 155, 1.5, 3.2],
-    ];
-    for (const [count, color, lo, hi, sizeLo, sizeHi] of spray) {
-      this.spawnParticles(cx, cy, count, color, lo, hi, sizeLo, sizeHi);
-    }
-    if (impactSpeed > TAKEOUT_IMPACT && !this.takeoutCalledThisShot) {
+    this.spawnParticles(cx, cy, 16, '#ffffff', 55, 200, 1.8, 3.8);
+    this.spawnParticles(cx, cy, 8, '#ffd166', 40, 140, 1.4, 3.0);
+    this.spawnParticles(cx, cy, 8, '#a8e4ff', 35, 155, 1.5, 3.2);
+
+    if (impactSpeed > TAKEOUT_IMPACT_SPEED && !this.takeoutCalledThisShot) {
       this.takeoutCalledThisShot = true;
-      if (this.currentTeam === 'red') this.stats.takeouts += 1;
-      this.addCallout('TAKEOUT!', cx, cy - 30, CALLOUT_INK.takeout);
+      if (this.currentTeam === 'red') this.stats.takeouts++;
+      this.addCallout('TAKEOUT!', cx, cy - 30, '#ffefc2');
     }
   }
 
-  _extendTrail(sweeping) {
+  #extendActiveTrail(sweepingNow) {
     const stone = this.activeStone;
     if (!stone || stone.removed || !this.activeTrail) return;
+
     const points = this.activeTrail.points;
     const last = points[points.length - 1];
     if (last && Math.hypot(stone.x - last.x, stone.y - last.y) <= 6.5) return;
 
-    points.push({ x: stone.x, y: stone.y, swept: sweeping });
+    points.push({ x: stone.x, y: stone.y, swept: sweepingNow });
     if (points.length > PHYSICS.maxTrailPoints) points.shift();
+    if (!sweepingNow) return;
 
-    if (!sweeping) return;
-    // Snow kicked up either side of the brushes.
-    for (const side of [-14, 14]) {
-      this.spawnParticles(
-        stone.x + side + (Math.random() - 0.5) * 10,
-        stone.y - STONE.radius - 10,
-        2,
-        side < 0 ? '#d8f5ff' : '#ffffff',
-        22,
-        side < 0 ? 80 : 75,
-        1.4,
-        side < 0 ? 2.9 : 2.7,
-      );
-    }
+    // Twin broom spray either side of the running stone.
+    const sprayY = stone.y - STONE.radius - 10;
+    this.spawnParticles(
+      stone.x - 14 + (Math.random() - 0.5) * 10,
+      sprayY,
+      2,
+      '#d8f5ff',
+      22,
+      80,
+      1.4,
+      2.9
+    );
+    this.spawnParticles(
+      stone.x + 14 + (Math.random() - 0.5) * 10,
+      sprayY,
+      2,
+      '#ffffff',
+      22,
+      75,
+      1.4,
+      2.7
+    );
   }
 
-  /* -------------------------------------------------------- turn / end */
+  // -- Turn / end settlement -----------------------------------------------
 
   finishTurn() {
     this.sound.updateSlide(0, false, 0);
     this.isSweeping = false;
-    this._recordPlayerShot();
+    this.sweepPulse = 0;
+
+    this.#recordPlayerShot();
 
     if (this.mode === 'drills') {
-      this._judgeDrill();
+      this.#settleDrill();
       return;
     }
 
-    this._restoreGuards();
+    this.#restoreProtectedGuards();
     this.activeStone = null;
 
     if (this.stonesLeft.red === 0 && this.stonesLeft.yellow === 0) {
       this.finishEnd();
       return;
     }
-    this.currentTeam = rivalOf(this.currentTeam);
+
+    this.currentTeam = opponentOf(this.currentTeam);
     if (this.currentTeam === 'yellow') {
       this.phase = 'ai_thinking';
       this.aiTimer = 0.65;
@@ -522,40 +694,53 @@ export class CurlingGame {
     this.emitUI();
   }
 
-  // Club stat sheet: how close the player's stone finished, and whether the
-  // shot counted as a good one (in the house, or a called takeout).
-  _recordPlayerShot() {
+  #recordPlayerShot() {
     const stone = this.activeStone;
-    if (!stone || stone.team !== 'red' || stone.removed) return;
-    const distance = distanceToButton(stone);
-    this.stats.totalDistToTee += distance;
-    this.stats.distSamples += 1;
-    if (distance <= SHEET.r8 || this.takeoutCalledThisShot) this.stats.goodShots += 1;
+    if (!stone || stone.team !== 'red') return;
+
+    if (!stone.removed) {
+      this.stats.totalDistToTee += distanceToButton(stone);
+      this.stats.distSamples++;
+    }
+
+    const rating = this.evaluatePlayerShotRating();
+    if (this.mode !== 'match' || !rating || rating.pts <= 0) return;
+
+    const multText = rating.mult > 1 ? ` ×${rating.mult.toFixed(1)}` : '';
+    const anchorX = stone.removed ? SHEET.centerX : stone.x;
+    const anchorY = Math.max(115, (stone.removed ? SHEET.teeY : stone.y) - 34);
+    this.addCallout(
+      `${rating.label}${multText} (+${rating.pts})`,
+      anchorX,
+      anchorY,
+      rating.label === 'HAMMER CLUTCH' ? '#ffd166' : '#95f5d1'
+    );
   }
 
-  _judgeDrill() {
-    const result = DRILLS[this.drillIndex].check(this.stones);
+  #settleDrill() {
+    const drill = DRILLS[this.drillIndex];
+    const result = drill.check(this.stones);
     this.drillResult = result;
     if (result.pass) {
-      this.stats.drillsPassed += 1;
+      this.stats.drillsPassed++;
       this.sound.playScoreChime(result.stars);
     }
-    this.addCallout(
-      `${result.pass ? 'PASS' : 'RETRY'} · ${'★'.repeat(result.stars)}`,
-      SHEET.centerX,
-      SHEET.teeY + 18,
-      result.pass ? CALLOUT_INK.pass : CALLOUT_INK.retry,
-    );
+    // Nothing may float behind the centred drill-result modal.
+    this.callouts = [];
     this.activeStone = null;
     this.phase = 'drill_result';
     this.emitUI();
   }
 
-  _restoreGuards() {
-    for (const snap of this.fgzSnapshot) {
-      if (!snap.stone.removed) continue;
-      Object.assign(snap.stone, { removed: false, x: snap.x, y: snap.y, vx: 0, vy: 0 });
-      this.addCallout('FGZ RESTORED', snap.x, snap.y - 26, CALLOUT_INK.fgz);
+  #restoreProtectedGuards() {
+    for (const snapshot of this.fgzSnapshot) {
+      if (!snapshot.stone.removed) continue;
+      snapshot.stone.removed = false;
+      snapshot.stone.x = snapshot.x;
+      snapshot.stone.y = snapshot.y;
+      snapshot.stone.vx = 0;
+      snapshot.stone.vy = 0;
+      this.addCallout('FGZ RESTORED', snapshot.x, snapshot.y - 26, '#90e0ef');
     }
     this.fgzSnapshot = [];
   }
@@ -568,17 +753,16 @@ export class CurlingGame {
       entry[result.team] = result.points;
       this.scores[result.team] += result.points;
       // The team that scored gives up the hammer for the next end.
-      this.hammer = rivalOf(result.team);
+      this.hammer = opponentOf(result.team);
       this.sound.playScoreChime(result.team === 'red' ? result.points : 0);
       this.addCallout(
         `${result.team === 'red' ? 'CRIMSON' : 'AMBER'} +${result.points}!`,
         SHEET.centerX,
         SHEET.teeY + 14,
-        CALLOUT_INK[result.team],
+        result.team === 'red' ? '#ff9b98' : '#ffd86b'
       );
     } else {
-      // Blank end: nobody scores and the hammer stays put.
-      this.addCallout('BLANK END', SHEET.centerX, SHEET.teeY + 14, CALLOUT_INK.blank);
+      this.addCallout('BLANK END', SHEET.centerX, SHEET.teeY + 14, '#cfe8f8');
     }
 
     this.endHistory.push(entry);
@@ -589,18 +773,21 @@ export class CurlingGame {
   }
 
   advanceAfterEnd() {
-    const regulationDone = this.end >= this.totalEnds;
-    if (regulationDone && this.scores.red !== this.scores.yellow) {
-      this.phase = 'match_over';
-      this.emitUI();
+    if (this.end < this.totalEnds) {
+      this.end += 1;
+      this.openEnd();
       return;
     }
-    this.end += 1;
-    if (regulationDone) this.isExtraEnd = true;
-    this.openEnd();
-    if (regulationDone) {
-      this.addCallout('EXTRA END — SUDDEN DEATH', SHEET.centerX, 368, CALLOUT_INK.ai);
+    // Level after the last scheduled end: one sudden-death extra end.
+    if (this.scores.red === this.scores.yellow) {
+      this.end += 1;
+      this.isExtraEnd = true;
+      this.openEnd();
+      this.addCallout('EXTRA END — SUDDEN DEATH', SHEET.centerX, 368, '#ffd86b');
+      return;
     }
+    this.phase = 'match_over';
+    this.emitUI();
   }
 
   openEnd() {
@@ -609,8 +796,7 @@ export class CurlingGame {
     this.trails = [];
     this.shockwaves = [];
     this.stonesLeft = { red: this.stonesPerTeam, yellow: this.stonesPerTeam };
-    // Non-hammer team throws first.
-    this.currentTeam = rivalOf(this.hammer);
+    this.currentTeam = opponentOf(this.hammer);
     if (this.currentTeam === 'yellow') {
       this.phase = 'ai_thinking';
       this.aiTimer = 0.85;
@@ -621,16 +807,23 @@ export class CurlingGame {
     this.emitUI();
   }
 
-  /* ---------------------------------------------------------------- HUD */
+  // -- Reporting -----------------------------------------------------------
 
   getComputedStats() {
-    const { shotsTaken, goodShots, totalDistToTee, distSamples, takeouts, sweptPx } = this.stats;
+    const stats = this.stats;
     return {
-      accuracy: shotsTaken > 0 ? Math.round((goodShots / shotsTaken) * 100) : 0,
-      avgDist: distSamples > 0 ? Math.round(totalDistToTee / distSamples) : 0,
-      takeouts,
-      sweptPx: Math.round(sweptPx),
-      shotsTaken,
+      accuracy: stats.shotsTaken > 0 ? Math.round((stats.goodShots / stats.shotsTaken) * 100) : 0,
+      avgDist: stats.distSamples > 0 ? Math.round(stats.totalDistToTee / stats.distSamples) : 0,
+      takeouts: stats.takeouts,
+      sweptPx: Math.round(stats.sweptPx),
+      shotsTaken: stats.shotsTaken,
+      streak: stats.streak,
+      bestStreak: stats.bestStreak,
+      streakMult: getStreakMultiplier(stats.streak),
+      masteryPoints: stats.masteryPoints,
+      grade: getMasteryGrade(stats.masteryPoints),
+      ratings: { ...stats.ratings },
+      lastRating: stats.lastRating,
     };
   }
 
@@ -653,6 +846,7 @@ export class CurlingGame {
       stonesLeft: { ...this.stonesLeft },
       endHistory: [...this.endHistory],
       aim: { ...this.aim },
+      powerZone: getPowerZone(this.aim.speed),
       difficulty: this.difficulty,
       lastEndSummary: this.lastEndSummary,
       lastAIShotType: this.lastAIShotType,

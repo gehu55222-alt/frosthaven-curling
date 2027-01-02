@@ -1,78 +1,80 @@
-// Shared numbers for Frosthaven Curling: sheet geometry, stone and
-// ice tuning, team colours, venue personalities, and the skill drills.
-//
-// Everything is drawn on a 1280x720 stage.  The sheet runs vertically
-// down the middle of it — hack at the bottom, house near the top —
-// with the broadcast bar and control dock taking the remaining room.
-// Coordinates are canvas pixels, origin top-left, y growing downward,
-// which is why a delivered stone starts with a negative vy.
+// Frosthaven Curling v4.1 — shared tuning table for the whole game.
+// Everything visual or physical that more than one module needs lives here:
+// canvas size, sheet geometry (scaled from real curling proportions), stone
+// and ice behaviour, team colours, three rink venues and six skill drills.
+// Values are the single source of truth; other modules only read them.
 
-// ---------------------------------------------------------------- stage
+/* ------------------------------------------------------------------ */
+/* Canvas + sheet geometry (logical pixels, 1280x720 stage)            */
+/* ------------------------------------------------------------------ */
 
-export const VIEW = {
-  width: 1280,
-  height: 720,
-};
+export const VIEW = { width: 1280, height: 720 };
 
-// ------------------------------------------------------------ sheet map
-// Ring radii follow real curling proportions scaled to pixels:
-// 12-foot, 8-foot, 4-foot, and the button at the centre of them all.
+// The sheet is centred horizontally; y grows downward, so the house sits
+// near the top (teeY) and the delivery hack near the bottom (hackY).
 export const SHEET = {
-  x: 290,
-  y: 56,
+  x: 290, // left edge of the ice
+  y: 56, // top edge of the ice
   w: 700,
   h: 616,
-  centerX: 640,
-  hackY: 632, // where deliveries start
-  hogDeliveryY: 540, // near hog line
-  hogHouseY: 348, // far hog line, in front of the house
-  teeY: 192, // centre of the house
-  backLineY: 74, // stones past this are dead
-  r12: 112,
-  r8: 75,
-  r4: 39,
-  rButton: 13,
+  centerX: 640, // centre line
+  hackY: 632, // delivery point
+  hogDeliveryY: 540, // near hog line (release must happen before it)
+  hogHouseY: 348, // far hog line, front edge of the free-guard zone
+  teeY: 192, // centre of the house / button
+  backLineY: 74, // stones fully past this line are removed
+  r12: 112, // 12-foot ring radius
+  r8: 75, // 8-foot ring radius
+  r4: 39, // 4-foot ring radius
+  rButton: 13, // button radius
   fgzTopY: 74,
   fgzBottomY: 348,
-  wallPad: 14,
+  wallPad: 14, // boards inset used by the renderer
 };
 
-// ---------------------------------------------------------------- stone
+/* ------------------------------------------------------------------ */
+/* Stone + ice physics tuning                                          */
+/* ------------------------------------------------------------------ */
 
 export const STONE = {
   radius: 15.5,
   mass: 1.0,
-  maxSpeed: 545, // hardest legal delivery
-  minSpeed: 130, // softest legal delivery
-  stopSpeed: 3.5, // below this a stone is considered at rest
-  restitution: 0.91, // how lively stone-on-stone contact is
+  maxSpeed: 590, // hardest takeout weight, px/s at release
+  minSpeed: 130, // softest guard weight
+  stopSpeed: 3.5, // below this a stone is treated as at rest
+  restitution: 0.91, // granite-on-granite bounciness
 };
 
-// ------------------------------------------------------------------ ice
+// Delivery-weight bands, expressed as a 0..1 fraction of the usable speed
+// range: ratio = (speed - minSpeed) / (maxSpeed - minSpeed).
+export const POWER_ZONES = [
+  { id: 'guard', label: 'GUARD', min: 0.0, max: 0.40, color: '#5ec9f2' },
+  { id: 'draw', label: 'DRAW', min: 0.40, max: 0.64, color: '#f0c76e' },
+  { id: 'takeout', label: 'TAKEOUT', min: 0.64, max: 1.0, color: '#f26a63' },
+];
 
 export const PHYSICS = {
-  baseFriction: 118,
-  speedDrag: 0.14,
-  sweepFrictionMult: 0.77, // sweeping lets a stone run farther
-  curlStrength: 38,
-  sweepCurlMult: 0.28, // ...and holds it straighter
+  baseFriction: 118, // constant pebble drag, px/s^2
+  speedDrag: 0.14, // extra drag proportional to speed
+  sweepFrictionMult: 0.77, // sweeping polishes the path: less friction
+  curlStrength: 38, // lateral curl acceleration at reference speed
+  sweepCurlMult: 0.28, // sweeping also holds the stone straighter
   spinDecay: 0.28,
-  dt: 1 / 120, // fixed simulation step
+  dt: 1 / 120, // fixed physics timestep (120 Hz substeps)
   maxSubsteps: 12,
   maxTrailPoints: 200,
 };
 
-// ---------------------------------------------------------------- teams
-// Crimson versus Amber.  Each entry carries everything the renderer
-// needs for the stone itself (body, rim, glow), the curler's jacket,
-// and the handle colours.
-
-function teamKit(id, name, label, short, colours) {
-  return { id, name, label, short, ...colours };
-}
+/* ------------------------------------------------------------------ */
+/* Teams + base palette                                                */
+/* ------------------------------------------------------------------ */
 
 export const TEAMS = {
-  red: teamKit('red', 'CRIMSON', 'Crimson', 'CRIM', {
+  red: {
+    id: 'red',
+    name: 'CRIMSON',
+    label: 'Crimson',
+    short: 'CRIM',
     body: '#c92e2e',
     bodyLight: '#f06060',
     rim: '#6c1414',
@@ -81,8 +83,12 @@ export const TEAMS = {
     jacketTrim: '#f5efe1',
     handle: '#f6efe0',
     handleAccent: '#ffd166',
-  }),
-  yellow: teamKit('yellow', 'AMBER', 'Amber', 'AMBR', {
+  },
+  yellow: {
+    id: 'yellow',
+    name: 'AMBER',
+    label: 'Amber',
+    short: 'AMBR',
     body: '#d99a1e',
     bodyLight: '#f8cb56',
     rim: '#7a4f07',
@@ -91,12 +97,8 @@ export const TEAMS = {
     jacketTrim: '#142438',
     handle: '#152538',
     handleAccent: '#7ce0ff',
-  }),
+  },
 };
-
-// ------------------------------------------------------- arena palette
-// The default hall: dark boards and brass around pale ice, with the
-// painted rings in their traditional blue / white / red order.
 
 export const PALETTE = {
   arenaDeep: '#0c111b',
@@ -121,113 +123,113 @@ export const PALETTE = {
   textMuted: '#c1b8a8',
 };
 
-// ---------------------------------------------------------------- venues
-// Three selectable rinks.  Beyond the colour scheme, each has a small
-// ice personality: friction and curl multipliers the physics engine
-// folds into every step, so the same shot finishes differently here.
-
-function venue(id, name, short, ice, colours) {
-  return { id, name, short, ...ice, ...colours };
-}
+/* ------------------------------------------------------------------ */
+/* Venues: same sheet, three arena moods and slightly different ice    */
+/* ------------------------------------------------------------------ */
 
 export const VENUES = {
-  // The reference rink: neutral ice, midnight-blue hall.
-  alpine: venue(
-    'alpine',
-    'Alpine Midnight',
-    'ALPINE',
-    { frictionMult: 1.0, curlMult: 1.0 },
-    {
-      bgCenter: '#22334c',
-      bgMid: '#121b2a',
-      bgEdge: '#090d14',
-      boardLight: '#6f4b37',
-      boardMid: '#432d21',
-      boardDark: '#241812',
-      trim: '#dfb163',
-      iceEdge: '#bdd8e9',
-      iceMid: '#e1f1fa',
-      iceCenter: '#f7fbff',
-      ring12: '#194a7b',
-      ring4: '#c03130',
-      watermark: 'ALPINE MIDNIGHT · SHEET A',
-      bokehA: 'rgba(130, 195, 255, 0.12)',
-      bokehB: 'rgba(255, 212, 132, 0.09)',
-    },
-  ),
-  // Keen, swingy ice in a teal hall: stones run on and bend more.
-  fjord: venue(
-    'fjord',
-    'Fjord Classic',
-    'FJORD',
-    { frictionMult: 0.96, curlMult: 1.1 },
-    {
-      bgCenter: '#1b3a3f',
-      bgMid: '#0e2226',
-      bgEdge: '#071114',
-      boardLight: '#7c6244',
-      boardMid: '#513e2a',
-      boardDark: '#2a2016',
-      trim: '#8ee3d0',
-      iceEdge: '#bfe2e2',
-      iceMid: '#e2f4f4',
-      iceCenter: '#f5fcfc',
-      ring12: '#155c63',
-      ring4: '#c64639',
-      watermark: 'FJORD CLASSIC · KEEN ICE',
-      bokehA: 'rgba(105, 232, 210, 0.12)',
-      bokehB: 'rgba(235, 215, 165, 0.08)',
-    },
-  ),
-  // Heavy championship ice: a touch slower, a touch straighter.
-  championship: venue(
-    'championship',
-    'Championship Hall',
-    'CHAMP',
-    { frictionMult: 1.03, curlMult: 0.94 },
-    {
-      bgCenter: '#2d1e2b',
-      bgMid: '#181018',
-      bgEdge: '#0b070c',
-      boardLight: '#5c4b59',
-      boardMid: '#372c36',
-      boardDark: '#1c151c',
-      trim: '#f0c76e',
-      iceEdge: '#cad8eb',
-      iceMid: '#e6effa',
-      iceCenter: '#fafcff',
-      ring12: '#233b7a',
-      ring4: '#b82442',
-      watermark: 'CHAMPIONSHIP HALL · FINAL',
-      bokehA: 'rgba(244, 198, 108, 0.12)',
-      bokehB: 'rgba(165, 150, 255, 0.1)',
-    },
-  ),
+  alpine: {
+    id: 'alpine',
+    name: 'Alpine Midnight',
+    short: 'ALPINE',
+    frictionMult: 1.0, // reference ice
+    curlMult: 1.0,
+    bgCenter: '#203657',
+    bgMid: '#0f1c30',
+    bgEdge: '#060a12',
+    boardLight: '#7b533c',
+    boardMid: '#493022',
+    boardDark: '#221610',
+    trim: '#e5b867',
+    ledStrip: '#6cc8ff',
+    iceEdge: '#b8d7eb',
+    iceMid: '#e0f1fb',
+    iceCenter: '#f9fdff',
+    ring12: '#174b82',
+    ring4: '#c62e2e',
+    watermark: 'ALPINE MIDNIGHT · SHEET A',
+    bokehA: 'rgba(110, 195, 255, 0.16)',
+    bokehB: 'rgba(255, 210, 126, 0.12)',
+  },
+  fjord: {
+    id: 'fjord',
+    name: 'Fjord Classic',
+    short: 'FJORD',
+    frictionMult: 0.96, // keener ice: stones run a touch farther
+    curlMult: 1.1, // and swing a touch more
+    bgCenter: '#184247',
+    bgMid: '#0b252a',
+    bgEdge: '#051114',
+    boardLight: '#8a6d48',
+    boardMid: '#56412a',
+    boardDark: '#281e13',
+    trim: '#7cead6',
+    ledStrip: '#6ef2d6',
+    iceEdge: '#b5e1e0',
+    iceMid: '#e0f4f4',
+    iceCenter: '#f5fcfc',
+    ring12: '#0f6269',
+    ring4: '#cf4338',
+    watermark: 'FJORD CLASSIC · KEEN ICE',
+    bokehA: 'rgba(92, 238, 215, 0.15)',
+    bokehB: 'rgba(240, 222, 168, 0.1)',
+  },
+  championship: {
+    id: 'championship',
+    name: 'Championship Hall',
+    short: 'CHAMP',
+    frictionMult: 1.03, // heavier arena ice: weight must be firmer
+    curlMult: 0.94,
+    bgCenter: '#3c1e34',
+    bgMid: '#1d0f1b',
+    bgEdge: '#0a0509',
+    boardLight: '#6b4d63',
+    boardMid: '#3d2a39',
+    boardDark: '#1c121a',
+    trim: '#f5cd70',
+    ledStrip: '#f5b858',
+    iceEdge: '#c8d6ec',
+    iceMid: '#e7effb',
+    iceCenter: '#fbfcff',
+    ring12: '#203a82',
+    ring4: '#be2143',
+    watermark: 'CHAMPIONSHIP HALL · FINAL',
+    bokehA: 'rgba(248, 200, 102, 0.16)',
+    bokehB: 'rgba(182, 142, 255, 0.13)',
+  },
 };
 
-// ---------------------------------------------------------------- drills
-// Six one-shot skill tests.  Each presets any stones already in play,
-// suggests a delivery, and grades the settled board with a pass flag,
-// a star count, and a line of feedback for the player.
+/* ------------------------------------------------------------------ */
+/* Skill drills                                                        */
+/*                                                                     */
+/* Each drill pre-places preset stones, suggests a starting aim, and   */
+/* grades the finished position with check(stones) -> {pass, stars,    */
+/* msg}. The helpers below keep those graders short and consistent.    */
+/* ------------------------------------------------------------------ */
 
+// Distance from a stone's centre to the button.
 const distToTee = (stone) => Math.hypot(stone.x - SHEET.centerX, stone.y - SHEET.teeY);
-const countingInHouse = (stone) =>
-  Boolean(stone) && !stone.removed && distToTee(stone) <= SHEET.r12 + STONE.radius;
-const thrownRed = (stones, presetId) =>
-  stones.find((stone) => stone.id !== presetId && !stone.removed && stone.team === 'red');
-const presetStone = (id, team, x, y, spin, angle) => ({
-  id,
-  team,
-  x,
-  y,
+
+// The stone the player just threw (first live red stone that is not a preset).
+const thrownStone = (stones, presetId) =>
+  stones.find((s) => s.id !== presetId && !s.removed && s.team === 'red');
+
+// True when a preset stone no longer counts: gone, removed, or knocked
+// clear of the 12-foot ring.
+const presetCleared = (stones, presetId) => {
+  const preset = stones.find((s) => s.id === presetId);
+  return !preset || preset.removed || distToTee(preset) > SHEET.r12 + STONE.radius;
+};
+
+// A stationary preset stone description, with per-drill overrides.
+const presetStone = (fields) => ({
   vx: 0,
   vy: 0,
-  spin,
+  spin: 1,
   omega: 0,
-  angle,
   removed: false,
+  ...fields,
 });
-const verdict = (pass, stars, msg) => ({ pass, stars, msg });
 
 export const DRILLS = [
   {
@@ -237,47 +239,48 @@ export const DRILLS = [
     preset: [],
     recommendedAim: { angle: -0.12, speed: 370, spin: 1 },
     check(stones) {
-      const mine = stones.find((stone) => !stone.removed && stone.team === 'red');
-      if (!mine) return verdict(false, 0, 'Stone left play');
+      const mine = stones.find((s) => !s.removed && s.team === 'red');
+      if (!mine) return { pass: false, stars: 0, msg: 'Stone left play' };
       const dist = distToTee(mine);
-      if (dist <= SHEET.rButton + 4) return verdict(true, 3, `Pinpoint! ${Math.round(dist)}px from tee`);
-      if (dist <= SHEET.r4) return verdict(true, 2, `Great draw (${Math.round(dist)}px)`);
-      if (dist <= SHEET.r8) return verdict(false, 1, `Close (${Math.round(dist)}px) — aim tighter`);
-      return verdict(false, 0, `Too far (${Math.round(dist)}px)`);
+      const shown = Math.round(dist);
+      if (dist <= SHEET.rButton + 4) return { pass: true, stars: 3, msg: `Pinpoint! ${shown}px from tee` };
+      if (dist <= SHEET.r4) return { pass: true, stars: 2, msg: `Great draw (${shown}px)` };
+      if (dist <= SHEET.r8) return { pass: false, stars: 1, msg: `Close (${shown}px) — aim tighter` };
+      if (mine.y > SHEET.teeY + SHEET.r8) return { pass: false, stars: 0, msg: `Too short (${shown}px)` };
+      if (mine.y < SHEET.teeY - SHEET.r8) return { pass: false, stars: 0, msg: `Overshot (${shown}px)` };
+      return { pass: false, stars: 0, msg: `Off line (${shown}px)` };
     },
   },
   {
     id: 'centre-guard',
     title: 'Centre Guard',
     goal: 'Park a guard right in front of the house (FGZ).',
-    preset: [presetStone(901, 'red', SHEET.centerX, SHEET.teeY + 14, 1, 0.2)],
+    preset: [presetStone({ id: 901, team: 'red', x: SHEET.centerX, y: SHEET.teeY + 14, angle: 0.2 })],
     recommendedAim: { angle: -0.05, speed: 308, spin: 1 },
     check(stones) {
-      const guard = thrownRed(stones, 901);
-      if (!guard) return verdict(false, 0, 'Guard missed play');
-      const inZone = guard.y > SHEET.teeY + SHEET.r12 && guard.y < SHEET.hogHouseY;
+      const guard = thrownStone(stones, 901);
+      if (!guard) return { pass: false, stars: 0, msg: 'Guard missed play' };
+      // A useful guard rests between the front of the house and the hog line.
+      const inFrontZone = guard.y > SHEET.teeY + SHEET.r12 && guard.y < SHEET.hogHouseY;
       const offCentre = Math.abs(guard.x - SHEET.centerX);
-      if (inZone && offCentre <= 26) return verdict(true, 3, 'Perfect tight center guard!');
-      if (inZone && offCentre <= 55) return verdict(true, 2, 'Solid guard protecting button');
-      return verdict(false, 0, 'Rest between house front & hog line');
+      if (inFrontZone && offCentre <= 26) return { pass: true, stars: 3, msg: 'Perfect tight center guard!' };
+      if (inFrontZone && offCentre <= 55) return { pass: true, stars: 2, msg: 'Solid guard protecting button' };
+      return { pass: false, stars: 0, msg: 'Rest between house front & hog line' };
     },
   },
   {
     id: 'clean-takeout',
     title: 'Clean Takeout',
     goal: 'Remove the Amber stone from the house.',
-    preset: [presetStone(902, 'yellow', SHEET.centerX + 4, SHEET.teeY + 18, 1, 0.4)],
+    preset: [presetStone({ id: 902, team: 'yellow', x: SHEET.centerX + 4, y: SHEET.teeY + 18, angle: 0.4 })],
     recommendedAim: { angle: -0.03, speed: 505, spin: 1 },
     check(stones) {
-      const target = stones.find((stone) => stone.id === 902);
-      const mine = thrownRed(stones, 902);
-      const cleared =
-        !target || target.removed || distToTee(target) > SHEET.r12 + STONE.radius;
-      if (cleared && countingInHouse(mine)) {
-        return verdict(true, 3, 'Hit and stick! Textbook takeout!');
-      }
-      if (cleared) return verdict(true, 2, 'Amber cleared cleanly');
-      return verdict(false, 0, 'Amber still counts in the house');
+      const mine = thrownStone(stones, 902);
+      const amberGone = presetCleared(stones, 902);
+      const stuckInHouse = Boolean(mine) && distToTee(mine) <= SHEET.r12 + STONE.radius;
+      if (amberGone && stuckInHouse) return { pass: true, stars: 3, msg: 'Hit and stick! Textbook takeout!' };
+      if (amberGone) return { pass: true, stars: 2, msg: 'Amber cleared cleanly' };
+      return { pass: false, stars: 0, msg: 'Amber still counts in the house' };
     },
   },
   {
@@ -285,64 +288,63 @@ export const DRILLS = [
     title: 'Double Takeout',
     goal: 'Clear both Amber stones with one shot.',
     preset: [
-      presetStone(903, 'yellow', SHEET.centerX - 18, SHEET.teeY + 16, 1, 0.5),
-      presetStone(904, 'yellow', SHEET.centerX + 20, SHEET.teeY + 14, -1, -0.4),
+      presetStone({ id: 903, team: 'yellow', x: SHEET.centerX - 18, y: SHEET.teeY + 16, angle: 0.5 }),
+      presetStone({ id: 904, team: 'yellow', x: SHEET.centerX + 20, y: SHEET.teeY + 14, spin: -1, angle: -0.4 }),
     ],
     recommendedAim: { angle: -0.025, speed: 535, spin: 1 },
     check(stones) {
-      const gone = (id) => {
-        const stone = stones.find((entry) => entry.id === id);
-        return !stone || stone.removed || distToTee(stone) > SHEET.r12 + STONE.radius;
-      };
-      const cleared = (gone(903) ? 1 : 0) + (gone(904) ? 1 : 0);
-      if (cleared === 2) return verdict(true, 3, 'DOUBLE! Both stones cleared!');
-      if (cleared === 1) return verdict(true, 1, 'One cleared — aim tighter center');
-      return verdict(false, 0, 'Both Amber stones remain');
+      const clearedCount = [903, 904].filter((id) => presetCleared(stones, id)).length;
+      if (clearedCount === 2) return { pass: true, stars: 3, msg: 'DOUBLE! Both stones cleared!' };
+      if (clearedCount === 1) return { pass: true, stars: 1, msg: 'One cleared — aim tighter center' };
+      return { pass: false, stars: 0, msg: 'Both Amber stones remain' };
     },
   },
   {
     id: 'freeze-shot',
     title: 'Freeze Shot',
     goal: 'Nestle gently right in front of the Amber stone.',
-    preset: [presetStone(905, 'yellow', SHEET.centerX, SHEET.teeY - 6, 1, 0.2)],
+    preset: [presetStone({ id: 905, team: 'yellow', x: SHEET.centerX, y: SHEET.teeY - 6, angle: 0.2 })],
     recommendedAim: { angle: -0.115, speed: 358, spin: 1 },
     check(stones) {
-      const target = stones.find((stone) => stone.id === 905);
-      const mine = thrownRed(stones, 905);
-      if (!mine || !target || target.removed) return verdict(false, 0, 'Keep the freeze gentle!');
-      const gap = Math.hypot(mine.x - target.x, mine.y - target.y) - STONE.radius * 2;
-      const inFront = mine.y > target.y;
-      if (gap <= 14 && inFront) {
-        return verdict(true, 3, `Frozen tight! (${Math.max(0, Math.round(gap))}px gap)`);
+      const amber = stones.find((s) => s.id === 905);
+      const mine = thrownStone(stones, 905);
+      if (!mine || !amber || amber.removed) return { pass: false, stars: 0, msg: 'Keep the freeze gentle!' };
+      // Gap between the two stone surfaces; a freeze rests just in front.
+      const surfaceGap = Math.hypot(mine.x - amber.x, mine.y - amber.y) - STONE.radius * 2;
+      const inFront = mine.y > amber.y;
+      if (surfaceGap <= 14 && inFront) {
+        return { pass: true, stars: 3, msg: `Frozen tight! (${Math.max(0, Math.round(surfaceGap))}px gap)` };
       }
-      if (gap <= 32 && inFront) return verdict(true, 2, 'Nice freeze position');
-      return verdict(false, 0, 'Stop gently right in front');
+      if (surfaceGap <= 32 && inFront) return { pass: true, stars: 2, msg: 'Nice freeze position' };
+      return { pass: false, stars: 0, msg: 'Stop gently right in front' };
     },
   },
   {
     id: 'tight-measure',
     title: 'Tight Measure',
     goal: 'Beat Amber sitting 26px from the button.',
-    preset: [presetStone(906, 'yellow', SHEET.centerX - 22, SHEET.teeY + 14, 1, 0.8)],
+    preset: [presetStone({ id: 906, team: 'yellow', x: SHEET.centerX - 22, y: SHEET.teeY + 14, angle: 0.8 })],
     recommendedAim: { angle: 0.125, speed: 372, spin: -1 },
     check(stones) {
-      const target = stones.find((stone) => stone.id === 906);
-      const mine = thrownRed(stones, 906);
-      if (!mine) return verdict(false, 0, 'Stone missed house');
+      const amber = stones.find((s) => s.id === 906);
+      const mine = thrownStone(stones, 906);
+      if (!mine) return { pass: false, stars: 0, msg: 'Stone missed house' };
       const myDist = distToTee(mine);
-      const theirDist = target && !target.removed ? distToTee(target) : 999;
-      if (myDist < theirDist && myDist <= SHEET.rButton + 4) {
-        return verdict(true, 3, `Cold button winner! (${Math.round(myDist)}px)`);
+      const amberDist = amber && !amber.removed ? distToTee(amber) : 999;
+      if (myDist < amberDist && myDist <= SHEET.rButton + 4) {
+        return { pass: true, stars: 3, msg: `Cold button winner! (${Math.round(myDist)}px)` };
       }
-      if (myDist < theirDist) {
-        return verdict(true, 2, `Shot stone! Won by ${Math.round(theirDist - myDist)}px`);
+      if (myDist < amberDist) {
+        return { pass: true, stars: 2, msg: `Shot stone! Won by ${Math.round(amberDist - myDist)}px` };
       }
-      return verdict(false, 0, `Short of Amber by ${Math.round(myDist - theirDist)}px`);
+      return { pass: false, stars: 0, msg: `Short of Amber by ${Math.round(myDist - amberDist)}px` };
     },
   },
 ];
 
-// ------------------------------------------------------------- match shape
+/* ------------------------------------------------------------------ */
+/* Match format                                                        */
+/* ------------------------------------------------------------------ */
 
 export const MATCH_DEFAULTS = {
   totalEnds: 4,

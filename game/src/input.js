@@ -1,111 +1,124 @@
-// Pointer + keyboard controls.
-//
-// Pointer: drag on the sheet to aim, press-and-hold while your stone slides
-// to sweep. Keyboard mirrors both, plus H/M for the HUD. All game rules
-// (whose turn, which phase) are enforced by the game object itself; this
-// module only translates events into game calls.
+// Frosthaven Curling v4.1 — pointer and keyboard controls.
+// Dragging on the ice aims (direction from the hack, distance as weight),
+// pressing while your stone slides sweeps, and the keyboard mirrors both:
+// arrows/WASD trim the aim, Q/E pick the turn, Space delivers and sweeps.
+// Only the human team (red) is ever driven from here; the AI throws itself.
 
 import { VIEW, SHEET, STONE } from './constants.js';
 
-// Aim nudges per key press.
-const ANGLE_STEP = 0.015;
-const SPEED_STEP = 12;
-// Drag geometry: how far up the sheet the cursor sits maps onto throw weight.
-const DRAG_FLOOR = 120;
-const DRAG_RANGE = 410;
-const MIN_DRAG_RISE = 30;
+const clamp01 = (value) => Math.max(0, Math.min(1, value));
 
-const clamp01 = (value) => Math.min(1, Math.max(0, value));
-
-// Keys the page must not scroll / activate buttons for.
-const SWALLOWED_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space']);
-
-// While aiming: code -> action. Throwing is handled separately because it
-// shares Space with sweeping and match-start.
-const AIM_KEYS = {
-  ArrowLeft: (game) => game.adjustAim(-ANGLE_STEP, 0),
-  KeyA: (game) => game.adjustAim(-ANGLE_STEP, 0),
-  ArrowRight: (game) => game.adjustAim(ANGLE_STEP, 0),
-  KeyD: (game) => game.adjustAim(ANGLE_STEP, 0),
-  ArrowUp: (game) => game.adjustAim(0, SPEED_STEP),
-  KeyW: (game) => game.adjustAim(0, SPEED_STEP),
-  ArrowDown: (game) => game.adjustAim(0, -SPEED_STEP),
-  KeyS: (game) => game.adjustAim(0, -SPEED_STEP),
-  KeyQ: (game) => game.setSpin(-1),
-  KeyE: (game) => game.setSpin(1),
-};
+// Keys the page must not scroll or activate buttons with.
+const GAME_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space']);
 
 export function bindInputs(canvas, game, onToggleHUD) {
-  // Two distinct press gestures share the pointer: aiming drags, and
-  // hold-to-sweep during a slide. Track them separately so releasing one
-  // never cancels the other.
-  let aiming = false;
-  let sweepHeld = false;
+  let draggingAim = false;
+  let holdingSweep = false;
 
-  const playerTurn = () => game.currentTeam === 'red';
+  const humanAiming = () => game.phase === 'aim' && game.currentTeam === 'red';
+  const humanSliding = () => game.phase === 'sliding' && game.currentTeam === 'red';
 
-  function toLogical(evt) {
+  // Browser pixels -> the fixed 1280x720 logical stage, whatever the
+  // canvas is currently scaled to on screen.
+  const toStagePoint = (evt) => {
     const rect = canvas.getBoundingClientRect();
     return {
       x: ((evt.clientX - rect.left) / rect.width) * VIEW.width,
       y: ((evt.clientY - rect.top) / rect.height) * VIEW.height,
     };
-  }
+  };
 
-  function aimAt(point) {
-    const dx = point.x - SHEET.centerX;
-    const rise = SHEET.hackY - point.y;
-    if (rise < MIN_DRAG_RISE) return; // too close to the hack to read intent
-    const angle = Math.atan2(dx, rise);
-    const weight = clamp01((Math.hypot(dx, rise) - DRAG_FLOOR) / DRAG_RANGE);
-    game.setAim(angle, STONE.minSpeed + weight * (STONE.maxSpeed - STONE.minSpeed));
-  }
+  // Aim from a stage point: angle is the line from the hack through the
+  // pointer, weight grows with how far up the ice the pointer sits.
+  const aimAtPoint = (point) => {
+    const sideways = point.x - SHEET.centerX;
+    const upIce = SHEET.hackY - point.y;
+    if (upIce < 30) return; // too close to the hack to mean anything
+    const angle = Math.atan2(sideways, upIce);
+    const reach = Math.hypot(sideways, upIce);
+    const weightRatio = clamp01((reach - 120) / 410);
+    const speed = STONE.minSpeed + weightRatio * (STONE.maxSpeed - STONE.minSpeed);
+    game.setAim(angle, speed);
+  };
 
   canvas.addEventListener('pointerdown', (evt) => {
-    game.sound.unlock();
-    if (!playerTurn()) return;
-    if (game.phase === 'sliding') {
-      sweepHeld = true;
+    game.sound.unlock(); // first gesture is our chance to start audio
+    if (humanSliding()) {
+      holdingSweep = true;
       game.setSweeping(true);
-    } else if (game.phase === 'aim') {
-      aiming = true;
-      aimAt(toLogical(evt));
+      return;
+    }
+    if (humanAiming()) {
+      draggingAim = true;
+      aimAtPoint(toStagePoint(evt));
     }
   });
 
   canvas.addEventListener('pointermove', (evt) => {
-    if (aiming && playerTurn() && game.phase === 'aim') aimAt(toLogical(evt));
+    if (draggingAim && humanAiming()) {
+      aimAtPoint(toStagePoint(evt));
+    }
   });
 
-  function releasePointer() {
-    aiming = false;
-    if (sweepHeld) {
-      sweepHeld = false;
+  const releasePointer = () => {
+    draggingAim = false;
+    if (holdingSweep) {
+      holdingSweep = false;
       game.setSweeping(false);
     }
-  }
+  };
   window.addEventListener('pointerup', releasePointer);
   canvas.addEventListener('pointerleave', releasePointer);
 
   window.addEventListener('keydown', (evt) => {
+    // The dock toggle works in every phase.
     if (evt.code === 'KeyH' || evt.code === 'KeyM') {
-      onToggleHUD?.();
+      if (onToggleHUD) onToggleHUD();
       return;
     }
-    if (SWALLOWED_KEYS.has(evt.code)) evt.preventDefault();
+    if (GAME_KEYS.has(evt.code)) evt.preventDefault();
 
-    const throwKey = evt.code === 'Space' || evt.code === 'Enter';
-    if (game.phase === 'aim' && playerTurn()) {
-      if (throwKey) game.playerShoot();
-      else AIM_KEYS[evt.code]?.(game);
-    } else if (game.phase === 'sliding' && playerTurn()) {
+    if (humanAiming()) {
+      switch (evt.code) {
+        case 'ArrowLeft':
+        case 'KeyA':
+          game.adjustAim(-0.015, 0);
+          break;
+        case 'ArrowRight':
+        case 'KeyD':
+          game.adjustAim(0.015, 0);
+          break;
+        case 'ArrowUp':
+        case 'KeyW':
+          game.adjustAim(0, 12);
+          break;
+        case 'ArrowDown':
+        case 'KeyS':
+          game.adjustAim(0, -12);
+          break;
+        case 'KeyQ':
+          game.setSpin(-1);
+          break;
+        case 'KeyE':
+          game.setSpin(1);
+          break;
+        case 'Space':
+        case 'Enter':
+          game.playerShoot();
+          break;
+        default:
+          break;
+      }
+    } else if (humanSliding()) {
       if (evt.code === 'Space') game.setSweeping(true);
     } else if (game.phase === 'title' || game.phase === 'match_over') {
-      if (throwKey) game.startMatch();
+      if (evt.code === 'Enter' || evt.code === 'Space') game.startMatch();
     }
   });
 
   window.addEventListener('keyup', (evt) => {
-    if (evt.code === 'Space') game.setSweeping(false);
+    if (evt.code === 'Space') {
+      game.setSweeping(false);
+    }
   });
 }

@@ -1,4 +1,8 @@
 <!doctype html>
+<!-- Frosthaven Curling v4.1 — page shell.
+     Layout: broadcast scoreboard (top), full-arena canvas with overlays
+     (middle), collapsible control dock (bottom). All ids/classes here are
+     wired up from src/main.js; the canvas itself is drawn by the renderer. -->
 <html lang="en">
   <head>
     <meta charset="utf-8" />
@@ -8,7 +12,8 @@
   </head>
   <body>
     <div id="app">
-      <!-- Sleek Olympic TV-Broadcast Top Scoreboard Bar -->
+
+      <!-- Broadcast scoreboard: venue, both teams, end/hammer state -->
       <header id="broadcast-bar" class="broadcast-bar">
         <div class="bb-brand">
           <span class="bb-kicker" id="venue-kicker">ALPINE MIDNIGHT</span>
@@ -44,37 +49,37 @@
         <button id="btn-toggle-hud" class="hud-toggle" title="Toggle control dock (H or M)">HIDE MENU (H)</button>
       </header>
 
-      <!-- Full-arena high-DPI canvas -->
+      <!-- Arena: high-DPI canvas plus floating pills and overlays -->
       <main id="canvas-wrap">
         <canvas id="sheet-canvas" width="1280" height="720" aria-label="Curling sheet"></canvas>
 
-        <!-- Compact subtle floating turn pill -->
+        <!-- Whose turn / what is happening, bottom-left -->
         <div id="turn-indicator" class="turn-pill neutral">FROSTHAVEN CLASSIC</div>
 
-        <!-- Optional 1-line rookie hint (auto-hides after first throw) -->
-        <div id="rookie-hint" class="rookie-hint hidden">Goal: land closest to the bullseye — drag on ice to aim, Space to throw, hold Space to sweep.</div>
+        <!-- One-line rookie hint; hides itself after the first throw -->
+        <div id="rookie-hint" class="rookie-hint hidden">Drag ice or W·S for power · Q·E spin · Space: deliver (hold: sweep)</div>
 
-        <!-- Title Overlay -->
-        <div id="title-overlay" class="overlay">
-          <div class="overlay-card">
-            <div class="overlay-kicker">2.5D OLYMPIC BROADCAST · PEBBLED ICE</div>
-            <h2>FROSTHAVEN CURLING</h2>
-            <p>Lead two flanking sweepers down pebbled ice, read the skip's broom, and master draws, guards, freezes, and double takeouts across 3 venues.</p>
+        <!-- Title banner: floats low so the house stays visible above it -->
+        <div id="title-overlay" class="overlay title-hero-overlay">
+          <div class="hero-banner">
+            <div class="overlay-kicker">2.5D BROADCAST EDITION · 3 VENUES · PRECISION STREAK</div>
+            <h1>FROSTHAVEN CURLING</h1>
+            <p class="hero-sub">Shape live curl trajectories, sweep with flanking athletes, and stack hot-hand multipliers across 4-end matches or 6 skill drills.</p>
             <div class="title-modes">
               <button id="btn-play" class="btn-primary">PLAY 4-END MATCH</button>
               <button id="btn-drills-start" class="btn-secondary">6 SKILL DRILLS</button>
             </div>
             <div class="key-hints">
-              <span><strong>Mouse / A·D</strong> Aim</span>
+              <span><strong>Drag / A·D</strong> Aim</span>
               <span><strong>W·S</strong> Weight</span>
               <span><strong>Q·E</strong> Spin</span>
-              <span><strong>Space</strong> Throw / Sweep</span>
+              <span><strong>Space / Touch</strong> Throw &amp; Sweep</span>
               <span><strong>H / M</strong> Hide Dock</span>
             </div>
           </div>
         </div>
 
-        <!-- Drill Result Overlay -->
+        <!-- Skill-drill result card -->
         <div id="drill-overlay" class="overlay hidden">
           <div class="overlay-card compact">
             <div id="drill-kicker" class="overlay-kicker">SKILL DRILL</div>
@@ -87,16 +92,35 @@
           </div>
         </div>
 
-        <!-- Match Over + Club Stat Sheet Overlay -->
+        <!-- Match-over recap: grade, end-by-end grid, mastery stats, ratings -->
         <div id="match-over-overlay" class="overlay hidden">
-          <div class="overlay-card">
-            <div class="overlay-kicker">CLUB MATCH STAT SHEET · FINAL RESULT</div>
-            <h2 id="winner-heading">CRIMSON WINS!</h2>
-            <p id="winner-detail">Final Score: Crimson 0 — 0 Amber</p>
+          <div class="overlay-card recap-card">
+            <div class="overlay-kicker">FINAL RESULTS · MATCH RECAP &amp; SHOT RATING</div>
+
+            <div class="recap-header">
+              <div>
+                <h2 id="winner-heading">CRIMSON WINS THE BONSPIEL!</h2>
+                <p id="winner-detail">Final Score: Crimson 5 — 2 Amber</p>
+              </div>
+              <div class="grade-badge">
+                <span class="grade-label">GRADE</span>
+                <strong id="stat-grade">A</strong>
+              </div>
+            </div>
+
             <table id="final-end-grid" class="final-grid">
               <tbody id="end-grid-body"></tbody>
             </table>
+
             <div class="stat-sheet">
+              <div class="stat-box">
+                <span class="stat-label">MASTERY PTS</span>
+                <strong id="stat-mastery">890</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">BEST STREAK</span>
+                <strong id="stat-streak">×2.0</strong>
+              </div>
               <div class="stat-box">
                 <span class="stat-label">ACCURACY</span>
                 <strong id="stat-acc">84%</strong>
@@ -105,24 +129,24 @@
                 <span class="stat-label">AVG DIST</span>
                 <strong id="stat-dist">28px</strong>
               </div>
-              <div class="stat-box">
-                <span class="stat-label">TAKEOUTS</span>
-                <strong id="stat-takeouts">3</strong>
-              </div>
-              <div class="stat-box">
-                <span class="stat-label">SWEPT</span>
-                <strong id="stat-swept">142px</strong>
-              </div>
             </div>
+
+            <div class="rating-strip">
+              <div class="rating-pill"><span class="rl">DRAW</span><strong id="rate-draw">6</strong></div>
+              <div class="rating-pill"><span class="rl">GUARD</span><strong id="rate-guard">3</strong></div>
+              <div class="rating-pill"><span class="rl">TAKEOUT</span><strong id="rate-takeout">4</strong></div>
+              <div class="rating-pill clutch"><span class="rl">HAMMER CLUTCH</span><strong id="rate-clutch">2</strong></div>
+            </div>
+
             <div class="title-modes">
-              <button id="btn-play-again" class="btn-primary">PLAY AGAIN</button>
-              <button id="btn-drills-end" class="btn-secondary">SKILL DRILLS</button>
+              <button id="btn-play-again" class="btn-primary">REMATCH</button>
+              <button id="btn-drills-end" class="btn-secondary">6 SKILL DRILLS</button>
             </div>
           </div>
         </div>
       </main>
 
-      <!-- Sleek collapsible bottom control dock -->
+      <!-- Control dock: weight, turn, throw/sweep, venue/mode/difficulty, audio -->
       <footer id="control-dock" class="control-dock">
         <div class="dock-group weight-group">
           <label for="power-slider">WT <strong id="power-value">55%</strong></label>
