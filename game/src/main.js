@@ -9,6 +9,16 @@ import { SoundEngine } from './audio.js';
 import { CurlingRenderer } from './renderer.js';
 import { CurlingGame } from './game.js';
 import { bindInputs } from './input.js';
+import { classifyDelivery, streakLabel } from './precision-coach.js';
+// Precision coach (v4.1) is wired in above:
+// - classifyDelivery names each release as guard, draw, or
+//   takeout weight and explains the turn the player chose.
+// - streakLabel turns a scoring run into its score multiplier
+//   and a short label the HUD can show next to the streak.
+// Both helpers are pure functions with no DOM or game-state
+// access, so importing them here cannot disturb the existing
+// input, rendering, or physics setup. The debug mount lives
+// in precision-coach.js itself, guarded by a window check.
 
 // ---------------------------------------------------------------------------
 // Boot: canvas, sound, renderer, DOM handles
